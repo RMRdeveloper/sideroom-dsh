@@ -32,7 +32,11 @@ import {
 import type { MutationInspector } from '@/mutations/inspector.js';
 import type { PendingNote, PendingNotes } from '@/mutations/pending-notes.js';
 import { reportError, type WarningSink } from '@/report.js';
-import { reviewMessage, reviewText } from '@/review.js';
+import {
+  reviewMessage,
+  reviewText,
+  type DirectoryReviewCheck,
+} from '@/review.js';
 import { notesText } from '@/rules/report.js';
 import type { RunStore } from '@/state/store.js';
 
@@ -105,13 +109,22 @@ export function createTurnCoordinator({
   warn,
 }: TurnCoordinatorDeps): TurnCoordinator {
   const previousTodos = new Map<string, ReturnType<typeof readTodoList>>();
+  const pendingPaths = new Map<string, { agentId: string; paths: string[] }>();
+
+  function clearPendingPathsForAgent(agentId: string): void {
+    for (const [callId, entry] of pendingPaths) {
+      if (entry.agentId === agentId) {
+        pendingPaths.delete(callId);
+      }
+    }
+  }
 
   function beginStep({ agentId, turn }: StepStartInput): void {
     if (agentId !== undefined) {
       store.beginTurn(agentId, turn);
       checks.beginTurn(agentId, turn);
       jev.beginTurn(agentId, turn);
-      notes.clear(agentId);
+      notes.beginTurn(agentId, turn);
       return;
     }
     notes.clear();
@@ -121,8 +134,9 @@ export function createTurnCoordinator({
     store.forgetAgent(agentId);
     checks.forgetAgent(agentId);
     jev.forgetAgent(agentId);
-    notes.clear(agentId);
+    notes.forgetAgent(agentId);
     previousTodos.delete(agentId);
+    clearPendingPathsForAgent(agentId);
   }
 
   async function beforeTool({
@@ -141,6 +155,15 @@ export function createTurnCoordinator({
         const denial = await inspector.inspect(inspection);
         if (denial !== null) {
           return denial;
+        }
+        const paths = inspection.changes
+          .map((change) => change.path)
+          .filter((path) => path !== '');
+        if (paths.length > 0) {
+          pendingPaths.set(inspection.callId, {
+            agentId: inspection.agentId,
+            paths,
+          });
         }
         if (settings.review.enabled) {
           jev.observe({
@@ -177,9 +200,12 @@ export function createTurnCoordinator({
     result,
     decision,
   }: AfterToolInput): Promise<PostToolDecision> {
-    const pending = notes.take(String(exec.callId));
+    const callId = String(exec.callId);
+    const pending = notes.take(callId);
+    const touchedPaths = pendingPaths.get(callId)?.paths ?? [];
+    pendingPaths.delete(callId);
     try {
-      return await augment({ exec, result, decision, pending });
+      return await augment({ exec, result, decision, pending, touchedPaths });
     } catch (error) {
       reportError(error, warn);
       return decision;
@@ -191,11 +217,13 @@ export function createTurnCoordinator({
     result,
     decision,
     pending,
+    touchedPaths,
   }: {
     exec: ToolExecution;
     result: Readonly<ToolExecutionResult>;
     decision: PostToolDecision;
     pending: PendingNote[] | undefined;
+    touchedPaths: readonly string[];
   }): Promise<PostToolDecision> {
     const agentId = exec.agent === undefined ? null : String(exec.agent.id);
     const mutation = isMutationCall(exec.name, exec.arguments);
@@ -221,6 +249,7 @@ export function createTurnCoordinator({
         cwd,
         mutation,
         succeeded,
+        touchedPaths,
       });
     }
 
@@ -268,6 +297,7 @@ export function createTurnCoordinator({
     cwd,
     mutation,
     succeeded,
+    touchedPaths,
   }: {
     agentId: string;
     callId: string;
@@ -275,6 +305,7 @@ export function createTurnCoordinator({
     cwd: string;
     mutation: boolean;
     succeeded: boolean;
+    touchedPaths: readonly string[];
   }): Promise<void> {
     if (settings.checks.enabled) {
       if (mutation) {
@@ -289,7 +320,7 @@ export function createTurnCoordinator({
       return;
     }
     if (succeeded) {
-      store.armReview(agentId, cwd);
+      store.armReview(agentId, cwd, touchedPaths);
     }
     await completeMutation({ agentId, callId, cwd, succeeded });
   }
@@ -387,6 +418,37 @@ export function createTurnCoordinator({
     }
   }
 
+  async function refreshAllChecks({
+    agentId,
+    cwds,
+    signal,
+  }: {
+    agentId: string;
+    cwds: readonly string[];
+    signal: AbortSignal;
+  }): Promise<void> {
+    if (!settings.checks.enabled) {
+      return;
+    }
+    await Promise.all(
+      cwds.map(async (cwd) => {
+        try {
+          await checks.refresh({ agentId, cwd, signal });
+        } catch (error) {
+          reportError(error, warn);
+        }
+      }),
+    );
+  }
+
+  async function drainJev(): Promise<void> {
+    try {
+      await jev.drain(settings.jev.timeoutMs + 500);
+    } catch (error) {
+      reportError(error, warn);
+    }
+  }
+
   async function beforeTurnStop({
     agent,
     signal,
@@ -396,36 +458,45 @@ export function createTurnCoordinator({
     if (pending === null || signal.aborted) {
       return;
     }
-    let status = checks.statusOf(agentId, pending.cwd);
-    if (settings.checks.enabled) {
-      try {
-        await checks.refresh({
-          agentId,
-          cwd: pending.cwd,
-          signal,
-        });
-        status = checks.statusOf(agentId, pending.cwd);
-      } catch (error) {
-        reportError(error, warn);
-      }
-    }
+    await Promise.all([
+      refreshAllChecks({ agentId, cwds: pending.cwds, signal }),
+      drainJev(),
+    ]);
     if (signal.aborted) {
       return;
     }
-    try {
-      await jev.drain(settings.jev.timeoutMs + 500);
-    } catch (error) {
-      reportError(error, warn);
-    }
-    if (signal.aborted) {
-      return;
-    }
+    const directoryChecks: DirectoryReviewCheck[] = pending.cwds.map((cwd) => ({
+      cwd,
+      ...checks.statusOf(agentId, cwd),
+    }));
     const jevNotes = jev.notesFor(agentId);
     jev.recordDelivered(agentId, jevNotes);
-    const jevText = jevNotes.length > 0 ? formatJevNotes(jevNotes) : undefined;
     store.markReviewSent(agentId);
+
+    const allVerified = directoryChecks.every(
+      (entry) => entry.command !== null && entry.green,
+    );
+    if (
+      settings.review.skipWhenVerified
+      && allVerified
+      && jevNotes.length === 0
+      && pending.degradedRules.length === 0
+    ) {
+      return;
+    }
+
+    const jevText = jevNotes.length > 0 ? formatJevNotes(jevNotes) : undefined;
+    const primaryCheck = checks.statusOf(agentId, pending.cwd);
     try {
-      agent.steer(reviewMessage(reviewText(status, jevText)));
+      agent.steer(
+        reviewMessage(
+          reviewText(primaryCheck, jevText, {
+            checks: directoryChecks,
+            files: pending.files,
+            degradedRules: pending.degradedRules,
+          }),
+        ),
+      );
     } catch (error) {
       reportError(error, warn);
     }
@@ -438,6 +509,9 @@ export function createTurnCoordinator({
     afterTool,
     beforeTurnStop,
     reportJev: () => jev.report(),
-    dispose: () => jev.cancel(),
+    dispose: () => {
+      pendingPaths.clear();
+      jev.cancel();
+    },
   };
 }

@@ -5,6 +5,7 @@ import { parseFrontmatter } from '@/skills/frontmatter.js';
 
 export interface Guides {
   load(language: string): string;
+  loadAddendum?(language: string): string | null;
 }
 
 export function createGuides(packageRoot: string): Guides {
@@ -38,14 +39,21 @@ export function createGuides(packageRoot: string): Guides {
 
   const contract = parseFrontmatter(read(contractFile)).body.trim();
 
-  function load(language: string): string {
+  function loadAddendum(language: string): string | null {
     const guideName = guideFileFor(language);
     if (guideName === null) {
-      return contract;
+      return null;
     }
-    const addendum = read(join(languagesDirectory, `${guideName}.md`));
-    return `${contract}\n\n---\n\n${addendum.trim()}`;
+    return read(join(languagesDirectory, `${guideName}.md`)).trim();
   }
 
-  return { load };
+  function load(language: string): string {
+    const addendum = loadAddendum(language);
+    if (addendum === null) {
+      return contract;
+    }
+    return `${contract}\n\n---\n\n${addendum}`;
+  }
+
+  return { load, loadAddendum };
 }

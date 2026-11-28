@@ -54,7 +54,10 @@ export function apply(ctx: Context, config: unknown): Promise<void> {
     warn(`${PLUGIN_NAME}: ${warning}`);
   }
 
-  const store = createRunStore();
+  const store = createRunStore({
+    guidelinesTtlTurns: settings.guidelines.ttlTurns,
+    reviewMaxPasses: settings.review.maxPasses,
+  });
   const checks = createCheckTracker();
   const notes = createPendingNotes();
   const guides = createGuides(PACKAGE_ROOT);

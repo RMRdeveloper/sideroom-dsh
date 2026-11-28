@@ -5,6 +5,7 @@
         guidelines:
           enabled: true
           gateUnrecognized: false
+          ttlTurns: 1
         rules:
           enabled: true
           blocking:
@@ -21,6 +22,8 @@
           resetAfter: 5
         review:
           enabled: true
+          maxPasses: 2
+          skipWhenVerified: false
         prompt:
           contract: true
           explain: true

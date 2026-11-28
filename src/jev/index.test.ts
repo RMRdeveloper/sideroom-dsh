@@ -1066,3 +1066,45 @@ test('a sensitive changed file is never sent to Jev', async () => {
   await jev.drain(50);
   assert.equal(probe.requests.length, 0);
 });
+
+test('repeated edits to the same file in one turn accumulate added lines and drop stale notes', async () => {
+  const responses = [
+    envelope({ 'would-reject': { noul: 0.95 }, 'fail-fast': { noul: 0.9 } }),
+    envelope({ 'would-reject': { noul: 0.2 } }),
+  ];
+  const requests: Array<{ state: { change: { addedLines: string[] } } }> = [];
+  const jev = createJev({
+    settings: settings(),
+    resolveKey: () => Promise.resolve({ key: 'secret', origin: 'environment' }),
+    readText: () => Promise.resolve('const first = 1;\nconst second = 2;\n'),
+    related: () => Promise.resolve({ files: [], partial: false }),
+    transport: (request) => {
+      requests.push(
+        JSON.parse(request.body) as { state: { change: { addedLines: string[] } } },
+      );
+      return Promise.resolve({
+        status: 200,
+        text: responses[requests.length - 1] ?? '{}',
+      });
+    },
+  });
+  jev.beginTurn(AGENT, 1);
+  observeMutation(jev, [{ path: APP, added: ['const first = 1;'] }], 'c1');
+  await completeCall(jev, 'c1');
+  await jev.drain(50);
+
+  observeMutation(
+    jev,
+    [{ path: APP, added: ['const first = 1;', 'const second = 2;'] }],
+    'c2',
+  );
+  await completeCall(jev, 'c2');
+  await jev.drain(50);
+
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1].state.change.addedLines, [
+    'const first = 1;',
+    'const second = 2;',
+  ]);
+  assert.deepEqual(jev.notesFor(AGENT), []);
+});

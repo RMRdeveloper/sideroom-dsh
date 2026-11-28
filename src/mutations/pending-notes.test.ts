@@ -36,3 +36,23 @@ test('clear with an agent id removes only that agent pending calls', () => {
   assert.equal(notes.take('call-1'), undefined);
   assert.deepEqual(notes.take('call-2'), [NOTE]);
 });
+
+test('beginTurn keeps notes within the same turn and drops them on a new turn', () => {
+  const notes = createPendingNotes();
+  notes.beginTurn('agent-a', 1);
+  notes.rememberForAgent({ agentId: 'agent-a', callId: 'call-1', notes: [NOTE] });
+  notes.beginTurn('agent-a', 1);
+  assert.deepEqual(notes.take('call-1'), [NOTE]);
+
+  notes.rememberForAgent({ agentId: 'agent-a', callId: 'call-2', notes: [NOTE] });
+  notes.beginTurn('agent-a', 2);
+  assert.equal(notes.take('call-2'), undefined);
+});
+
+test('forgetAgent clears both turn tracking and pending calls', () => {
+  const notes = createPendingNotes();
+  notes.beginTurn('agent-a', 1);
+  notes.rememberForAgent({ agentId: 'agent-a', callId: 'call-1', notes: [NOTE] });
+  notes.forgetAgent('agent-a');
+  assert.equal(notes.take('call-1'), undefined);
+});

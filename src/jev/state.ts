@@ -136,6 +136,29 @@ export function rememberNote(
   return true;
 }
 
+export function clearNotesForPath(
+  state: JevState,
+  agentId: string,
+  path: string,
+): void {
+  const notes = state.notes.get(agentId);
+  if (notes !== undefined) {
+    state.notes.set(
+      agentId,
+      notes.filter((note) => note.path !== path),
+    );
+  }
+  const noted = state.noted.get(agentId);
+  if (noted !== undefined) {
+    const prefix = `${path}#`;
+    for (const key of noted) {
+      if (key.startsWith(prefix)) {
+        noted.delete(key);
+      }
+    }
+  }
+}
+
 export function forgetAgent(state: JevState, agentId: string): void {
   state.turns.delete(agentId);
   state.noted.delete(agentId);

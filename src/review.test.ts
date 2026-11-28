@@ -59,3 +59,28 @@ test('the review omits an empty Jev block', () => {
   assert.equal(reviewText({ command: null, green: false }, ''), BASE);
   assert.equal(reviewText({ command: null, green: false }), BASE);
 });
+
+test('the review lists changed files, degraded rules, and multi-directory checks', () => {
+  const text = reviewText(
+    { command: 'pnpm test', green: false },
+    undefined,
+    {
+      files: ['src/b.ts', 'src/a.ts', 'src/a.ts'],
+      degradedRules: ['explicit-any'],
+      checks: [
+        { cwd: '/packages/api', command: 'pnpm test', green: true },
+        { cwd: '/packages/web', command: 'pnpm check', green: false },
+        { cwd: '/packages/docs', command: null, green: false },
+      ],
+    },
+  );
+  assert.match(text, /Changed files this turn: `src\/a\.ts`, `src\/b\.ts`\./);
+  assert.match(
+    text,
+    /Rules degraded by circuit breaker this turn \(re-check manually\): Explicit any\./,
+  );
+  assert.match(text, /Project checks by directory:/);
+  assert.match(text, /- `\/packages\/api`: `pnpm test` \(green\)/);
+  assert.match(text, /- `\/packages\/web`: `pnpm check` \(not yet green\)/);
+  assert.doesNotMatch(text, /\/packages\/docs/);
+});

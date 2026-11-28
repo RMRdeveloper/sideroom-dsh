@@ -12,7 +12,7 @@ test('an absent config resolves to the shipped defaults', () => {
 
 test('every default value is the expected one', () => {
   assert.deepEqual(DEFAULTS, {
-    guidelines: { enabled: true, gateUnrecognized: false },
+    guidelines: { enabled: true, gateUnrecognized: false, ttlTurns: 1 },
     rules: {
       enabled: true,
       blocking: ['braced-conditionals', 'explicit-any', 'swallowed-errors'],
@@ -26,7 +26,7 @@ test('every default value is the expected one', () => {
       degradeAfter: 3,
       resetAfter: 5,
     },
-    review: { enabled: true },
+    review: { enabled: true, maxPasses: 2, skipWhenVerified: false },
     prompt: { contract: true, explain: true },
     checks: { enabled: true },
     skills: {
@@ -65,7 +65,7 @@ test('a partial config overrides only the keys it names', () => {
 
 test('every section can be replaced', () => {
   const { settings } = normalizeConfig({
-    guidelines: { enabled: false, gateUnrecognized: true },
+    guidelines: { enabled: false, gateUnrecognized: true, ttlTurns: 3 },
     rules: {
       enabled: false,
       blocking: ['clear-names'],
@@ -73,7 +73,7 @@ test('every section can be replaced', () => {
       degradeAfter: 0,
       resetAfter: 1,
     },
-    review: { enabled: false },
+    review: { enabled: false, maxPasses: 1, skipWhenVerified: true },
     prompt: { contract: false, explain: false },
     checks: { enabled: false },
     skills: {
@@ -99,7 +99,7 @@ test('every section can be replaced', () => {
     },
   });
   assert.deepEqual(settings, {
-    guidelines: { enabled: false, gateUnrecognized: true },
+    guidelines: { enabled: false, gateUnrecognized: true, ttlTurns: 3 },
     rules: {
       enabled: false,
       blocking: ['clear-names'],
@@ -107,7 +107,7 @@ test('every section can be replaced', () => {
       degradeAfter: 0,
       resetAfter: 1,
     },
-    review: { enabled: false },
+    review: { enabled: false, maxPasses: 1, skipWhenVerified: true },
     prompt: { contract: false, explain: false },
     checks: { enabled: false },
     skills: {
@@ -436,4 +436,19 @@ test('the exported Standard Schema Config validates candidate configs', () => {
   const invalid = Config['~standard'].validate({ jev: { cutoff: 2 } });
   assert.equal(invalid.issues?.length, 1);
   assert.match(invalid.issues?.[0]?.message ?? '', /config\.jev\.cutoff/);
+});
+
+test('turn-lifecycle settings validate positive integers and booleans', () => {
+  assert.throws(
+    () => normalizeConfig({ guidelines: { ttlTurns: 0 } }),
+    /config\.guidelines\.ttlTurns must be a positive integer/,
+  );
+  assert.throws(
+    () => normalizeConfig({ review: { maxPasses: 0 } }),
+    /config\.review\.maxPasses must be a positive integer/,
+  );
+  assert.throws(
+    () => normalizeConfig({ review: { skipWhenVerified: 'yes' } }),
+    /config\.review\.skipWhenVerified must be a boolean/,
+  );
 });

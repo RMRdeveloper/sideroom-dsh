@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import type { JevNote } from '@/jev/model.js';
 import {
   beginTurn,
+  clearNotesForPath,
   clearSession,
   createJevState,
   forgetAgent,
@@ -173,4 +174,20 @@ test('forgetAgent drops per-agent turns, notes and dedupe state', () => {
   forgetAgent(state, AGENT);
   assert.equal(state.turns.has(AGENT), false);
   assert.deepEqual(takeNotes(state, AGENT), []);
+});
+
+test('clearNotesForPath drops stale notes and dedupe keys for that file only', () => {
+  const state = createJevState();
+  beginTurn(state, AGENT, 1);
+  rememberNote(state, AGENT, note('src/app.ts', 'fail-fast', 0.9));
+  rememberNote(state, AGENT, note('src/other.ts', 'fail-fast', 0.9));
+  clearNotesForPath(state, AGENT, 'src/app.ts');
+  assert.equal(
+    rememberNote(state, AGENT, note('src/app.ts', 'fail-fast', 0.88)),
+    true,
+  );
+  assert.deepEqual(
+    takeNotes(state, AGENT).map((entry) => `${entry.path}:${entry.probability}`),
+    ['src/other.ts:0.9', 'src/app.ts:0.88'],
+  );
 });

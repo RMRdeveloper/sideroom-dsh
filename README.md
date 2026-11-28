@@ -124,7 +124,7 @@ The bundle patch ships these defaults:
     - id: sideroom
       name: '@rmrdeveloper/sideroom-dsh'
       config:
-        guidelines: { enabled: true, gateUnrecognized: false }
+        guidelines: { enabled: true, gateUnrecognized: false, ttlTurns: 1 }
         rules:
           enabled: true
           blocking: [braced-conditionals, explicit-any, swallowed-errors]
@@ -136,7 +136,7 @@ The bundle patch ships these defaults:
             - suppressed-type-errors
           degradeAfter: 3
           resetAfter: 5
-        review: { enabled: true }
+        review: { enabled: true, maxPasses: 2, skipWhenVerified: false }
         prompt: { contract: true, explain: true }
         checks: { enabled: true }
         skills: { enabled: true, packaged: true, monorepo: true, maxDepth: 3 }

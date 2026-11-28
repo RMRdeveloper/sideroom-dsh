@@ -1,11 +1,12 @@
 import type { ToolErrorInfo } from '@deepseek-ai/dsh-tools';
-import type { GuidelinesSettings, RulesSettings } from '@/config.js';
+import type { RulesSettings } from '@/config.js';
 import { isMutationTool } from '@/dsh/tool-names.js';
 import { GENERAL_LANGUAGE, languageOfPath } from '@/languages.js';
 import type { RunStore } from '@/state/store.js';
 import {
   gateDecision,
   type Denial,
+  type GateSettings,
   type GateTarget,
 } from '@/guidelines/gate.js';
 import { collectFindings, evaluate } from '@/rules/index.js';
@@ -20,7 +21,7 @@ export const RULE_ERROR_INFO: ToolErrorInfo = {
 };
 
 export interface InspectorSettings {
-  guidelines: GuidelinesSettings;
+  guidelines: GateSettings;
   rules: RulesSettings;
 }
 
@@ -97,6 +98,11 @@ export function createMutationInspector({
         return outcome;
       }
       if (evaluation.notes.length > 0) {
+        for (const finding of evaluation.notes) {
+          if (finding.degraded === true) {
+            store.markDegraded(call.agentId, finding.rule);
+          }
+        }
         outcome.notes.push({ target: entry.path, notes: evaluation.notes });
       }
     }

@@ -39,6 +39,7 @@ import {
 import { JevReviewQueue } from '@/jev/queue.js';
 import {
   beginTurn as beginJevTurn,
+  clearNotesForPath,
   clearSession,
   createJevState,
   forgetAgent as forgetJevAgent,
@@ -141,10 +142,42 @@ export function createJev({
   const queue = new JevReviewQueue();
   const metrics = createJevMetrics();
   const pending = new Map<string, PendingMutation>();
+  const turnAdded = new Map<string, Map<string, string[]>>();
 
   function beginTurn(agentId: string, turn: number): void {
+    const previousTurn = state.turns.get(agentId);
     beginJevTurn(state, agentId, turn);
+    if (previousTurn !== turn) {
+      turnAdded.delete(agentId);
+    }
     metrics.settle(turn, agentId);
+  }
+
+  function mergeTurnAdded({
+    agentId,
+    path,
+    added,
+  }: {
+    agentId: string;
+    path: string;
+    added: readonly string[];
+  }): string[] {
+    let byPath = turnAdded.get(agentId);
+    if (byPath === undefined) {
+      byPath = new Map();
+      turnAdded.set(agentId, byPath);
+    }
+    const existing = byPath.get(path) ?? [];
+    const seen = new Set(existing);
+    const merged = [...existing];
+    for (const line of added) {
+      if (!seen.has(line)) {
+        seen.add(line);
+        merged.push(line);
+      }
+    }
+    byPath.set(path, merged);
+    return merged;
   }
 
   function observe(observation: PendingMutation): void {
@@ -191,11 +224,16 @@ export function createJev({
         path: change.path,
         body,
       });
+      const mergedAdded = mergeTurnAdded({
+        agentId: observation.agentId,
+        path: change.path,
+        added: change.added,
+      });
       const request = fitCodeRequest({
         path: change.path,
         body,
         kind: observation.toolName,
-        addedLines: change.added,
+        addedLines: mergedAdded,
         relatedFiles: evidence.files,
         partial: evidence.partial,
         model: settings.model,
@@ -203,9 +241,11 @@ export function createJev({
       if (request === undefined) {
         continue;
       }
+      clearNotesForPath(state, observation.agentId, change.path);
+      const jobKey = `${observation.agentId}\u0000${change.path}`;
       queue.enqueue({
-        key: change.path,
-        dependencies: [change.path],
+        key: jobKey,
+        dependencies: [jobKey],
         run: (signal) =>
           runReview({
             signal,
@@ -467,6 +507,7 @@ export function createJev({
   function forgetAgent(agentId: string): void {
     forgetJevAgent(state, agentId);
     metrics.forgetAgent(agentId);
+    turnAdded.delete(agentId);
     for (const [callId, observation] of pending) {
       if (observation.agentId === agentId) {
         pending.delete(callId);
@@ -481,6 +522,7 @@ export function createJev({
   function cancel(): void {
     queue.cancel();
     pending.clear();
+    turnAdded.clear();
     clearSession(state);
   }
 

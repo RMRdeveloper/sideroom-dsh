@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import type { UserMessage } from '@deepseek-ai/dsh-llm';
 import type { ToolExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools';
 import { createCheckTracker } from '@/checks/tracker.js';
 import { DEFAULTS } from '@/config.js';
@@ -12,21 +13,39 @@ import { createRunStore } from '@/state/store.js';
 function createFixture({
   reviewEnabled = true,
   jevEnabled = false,
+  skipWhenVerified = false,
+  reviewMaxPasses = DEFAULTS.review.maxPasses,
+  guidelinesTtlTurns = DEFAULTS.guidelines.ttlTurns,
+  degradeAfter = DEFAULTS.rules.degradeAfter,
 }: {
   reviewEnabled?: boolean;
   jevEnabled?: boolean;
+  skipWhenVerified?: boolean;
+  reviewMaxPasses?: number;
+  guidelinesTtlTurns?: number;
+  degradeAfter?: number;
 } = {}): {
   coordinator: ReturnType<typeof createTurnCoordinator>;
   store: ReturnType<typeof createRunStore>;
+  checks: ReturnType<typeof createCheckTracker>;
   warnings: string[];
   completeCalls: Array<{ agentId: string; callId: string; succeeded: boolean }>;
 } {
   const settings = {
     ...DEFAULTS,
-    review: { enabled: reviewEnabled },
+    guidelines: { ...DEFAULTS.guidelines, ttlTurns: guidelinesTtlTurns },
+    rules: { ...DEFAULTS.rules, degradeAfter },
+    review: {
+      enabled: reviewEnabled,
+      maxPasses: reviewMaxPasses,
+      skipWhenVerified,
+    },
     jev: { ...DEFAULTS.jev, enabled: jevEnabled },
   };
-  const store = createRunStore();
+  const store = createRunStore({
+    guidelinesTtlTurns: settings.guidelines.ttlTurns,
+    reviewMaxPasses: settings.review.maxPasses,
+  });
   const checks = createCheckTracker();
   const notes = createPendingNotes();
   const inspector = createMutationInspector({ settings, store, notes });
@@ -74,7 +93,7 @@ function createFixture({
             agentId: String(exec.agent.id),
             changes: [
               {
-                path: 'src/app.ts',
+                path: String((exec.arguments as { file_path?: string }).file_path ?? 'src/app.ts'),
                 added: [
                   String((exec.arguments as { content?: string }).content ?? ''),
                 ],
@@ -82,12 +101,13 @@ function createFixture({
             ],
           })
         : Promise.resolve(null),
-    workingDirectoryOf: () => '/repo',
+    workingDirectoryOf: (exec) =>
+      String((exec.arguments as { cwd?: string }).cwd ?? '/repo'),
     warn: (message) => {
       warnings.push(message);
     },
   });
-  return { coordinator, store, warnings, completeCalls };
+  return { coordinator, store, checks, warnings, completeCalls };
 }
 
 function writeExec(agentId: string, callId: string, content: string): ToolExecution {
@@ -147,7 +167,12 @@ test('a value-bearing decision still arms review and completes Jev tracking', as
     decision,
   });
   assert.equal(returned, decision);
-  assert.deepEqual(store.pendingReview('agent-a'), { cwd: '/repo' });
+  assert.deepEqual(store.pendingReview('agent-a'), {
+    cwd: '/repo',
+    cwds: ['/repo'],
+    files: ['src/app.ts'],
+    degradedRules: [],
+  });
   assert.deepEqual(completeCalls, [
     { agentId: 'agent-a', callId: 'call-v', succeeded: true },
   ]);
@@ -184,7 +209,12 @@ test('disposeAgent clears pending notes and review state for that agent only', (
 
   coordinator.disposeAgent('agent-a');
   assert.equal(store.pendingReview('agent-a'), null);
-  assert.deepEqual(store.pendingReview('agent-b'), { cwd: '/repo' });
+  assert.deepEqual(store.pendingReview('agent-b'), {
+    cwd: '/repo',
+    cwds: ['/repo'],
+    files: [],
+    degradedRules: [],
+  });
 });
 
 test('beginStep without an agent clears all pending notes', async () => {
@@ -395,7 +425,12 @@ test('beforeTurnStop respects abort after refresh and reports refresh/drain fail
     signal: controller.signal,
   });
   assert.equal(steered.length, 0);
-  assert.deepEqual(store.pendingReview('a1'), { cwd: '/repo' });
+  assert.deepEqual(store.pendingReview('a1'), {
+    cwd: '/repo',
+    cwds: ['/repo'],
+    files: [],
+    degradedRules: [],
+  });
 
   refreshMode = 'throw';
   await coordinator.beforeTurnStop({
@@ -472,4 +507,162 @@ test('workflow notes handle invalid arguments and abort signal cleanly', async (
   });
   assert.equal(unfailedTodo, decision);
   assert.deepEqual(warnings, []);
+});
+
+test('same-turn pre-step preserves in-flight pending notes', async () => {
+  const { coordinator, store } = createFixture();
+  coordinator.beginStep({ agentId: 'agent-a', turn: 1 });
+  store.markLoaded('agent-a', 'contract');
+  store.markLoaded('agent-a', 'typescript');
+
+  const execA = writeExec('agent-a', 'call-same-turn', 'const data = 1;');
+  await coordinator.beforeTool({
+    exec: execA,
+    next: () => ({ kind: 'allow' }),
+  });
+
+  coordinator.beginStep({ agentId: 'agent-a', turn: 1 });
+
+  const augmented = await coordinator.afterTool({
+    exec: execA,
+    result: OK_RESULT,
+    decision: { kind: 'accept' },
+  });
+  assert.equal(augmented.kind, 'accept');
+  assert.ok('content' in augmented && augmented.content !== undefined);
+  assert.match(
+    (augmented.content[0] as { text: string }).text,
+    /rule 6 Clear names/,
+  );
+});
+
+test('review lists changed files, degraded rules, and re-arms once on a follow-up edit', async () => {
+  const { coordinator, store } = createFixture({
+    degradeAfter: 0,
+    reviewMaxPasses: 2,
+  });
+  coordinator.beginStep({ agentId: 'agent-a', turn: 1 });
+  store.markLoaded('agent-a', 'contract');
+  store.markLoaded('agent-a', 'typescript');
+
+  const exec1 = writeExec('agent-a', 'c1', 'const value: any = 1;');
+  await coordinator.beforeTool({ exec: exec1, next: () => ({ kind: 'allow' }) });
+  await coordinator.afterTool({
+    exec: exec1,
+    result: OK_RESULT,
+    decision: { kind: 'accept' },
+  });
+
+  const messages: string[] = [];
+  const agent = {
+    id: 'agent-a',
+    steer: (message: UserMessage): void => {
+      const first = message.content[0];
+      messages.push(first !== undefined && 'text' in first ? first.text : '');
+    },
+  };
+  await coordinator.beforeTurnStop({
+    agent,
+    signal: new AbortController().signal,
+  });
+  assert.equal(messages.length, 1);
+  assert.match(messages[0], /Changed files this turn: `src\/app\.ts`\./);
+  assert.match(messages[0], /Explicit any/);
+
+  const exec2 = {
+    name: 'write',
+    callId: 'c2',
+    arguments: { file_path: 'src/fix.ts', content: 'export const ok = 1;' },
+    agent: { id: 'agent-a' },
+  } as unknown as ToolExecution;
+  await coordinator.beforeTool({ exec: exec2, next: () => ({ kind: 'allow' }) });
+  await coordinator.afterTool({
+    exec: exec2,
+    result: OK_RESULT,
+    decision: { kind: 'accept' },
+  });
+  await coordinator.beforeTurnStop({
+    agent,
+    signal: new AbortController().signal,
+  });
+  assert.equal(messages.length, 2);
+  assert.match(messages[1], /Changed files this turn: `src\/fix\.ts`\./);
+
+  const exec3 = {
+    name: 'write',
+    callId: 'c3',
+    arguments: { file_path: 'src/third.ts', content: 'export const ok = 2;' },
+    agent: { id: 'agent-a' },
+  } as unknown as ToolExecution;
+  await coordinator.beforeTool({ exec: exec3, next: () => ({ kind: 'allow' }) });
+  await coordinator.afterTool({
+    exec: exec3,
+    result: OK_RESULT,
+    decision: { kind: 'accept' },
+  });
+  await coordinator.beforeTurnStop({
+    agent,
+    signal: new AbortController().signal,
+  });
+  assert.equal(messages.length, 2);
+});
+
+test('skipWhenVerified skips steering only when every edited directory is green and clean', async () => {
+  const settings = {
+    ...DEFAULTS,
+    review: { enabled: true, maxPasses: 2, skipWhenVerified: true },
+    jev: { ...DEFAULTS.jev, enabled: false },
+  };
+  const store = createRunStore({ reviewMaxPasses: 2 });
+  const baseChecks = createCheckTracker();
+  let green = true;
+  const checks = {
+    ...baseChecks,
+    refresh: () => Promise.resolve(),
+    statusOf: () => ({ command: 'npm run check', green }),
+  };
+  const notes = createPendingNotes();
+  const inspector = createMutationInspector({ settings, store, notes });
+  const jev = createJev({
+    settings: settings.jev,
+    resolveKey: () => Promise.resolve(undefined),
+    readText: () => Promise.resolve(undefined),
+    related: () => Promise.resolve({ files: [], partial: false }),
+    transport: () => Promise.resolve({ status: 200, text: '{}' }),
+  });
+  const coordinator = createTurnCoordinator({
+    settings,
+    store,
+    checks,
+    notes,
+    inspector,
+    jev,
+    inspectMutation: () => Promise.resolve(null),
+    workingDirectoryOf: () => '/repo',
+    warn: () => undefined,
+  });
+  const steered: string[] = [];
+  const agent = {
+    id: 'agent-a',
+    steer: (message: UserMessage): void => {
+      const first = message.content[0];
+      steered.push(first !== undefined && 'text' in first ? first.text : '');
+    },
+  };
+
+  store.beginTurn('agent-a', 1);
+  store.armReview('agent-a', '/repo', ['src/app.ts']);
+  await coordinator.beforeTurnStop({
+    agent,
+    signal: new AbortController().signal,
+  });
+  assert.equal(steered.length, 0);
+
+  green = false;
+  store.armReview('agent-a', '/repo', ['src/app.ts']);
+  await coordinator.beforeTurnStop({
+    agent,
+    signal: new AbortController().signal,
+  });
+  assert.equal(steered.length, 1);
 });

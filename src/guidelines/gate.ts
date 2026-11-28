@@ -9,6 +9,11 @@ export const GATE_ERROR_INFO: ToolErrorInfo = {
   code: 'SIDEROOM_GUIDELINES_REQUIRED',
 };
 
+export type GateSettings = Pick<
+  GuidelinesSettings,
+  'enabled' | 'gateUnrecognized'
+>;
+
 export interface GateTarget {
   target: string;
   language: string;
@@ -16,7 +21,7 @@ export interface GateTarget {
 
 export interface GateInput {
   store: RunStore;
-  settings: GuidelinesSettings;
+  settings: GateSettings;
   agentId: string;
   toolName: string;
   targets: readonly GateTarget[];
@@ -29,7 +34,7 @@ export interface Denial {
 }
 
 export function coversLanguage(
-  settings: GuidelinesSettings,
+  settings: GateSettings,
   language: string,
 ): boolean {
   return language !== GENERAL_LANGUAGE || settings.gateUnrecognized;

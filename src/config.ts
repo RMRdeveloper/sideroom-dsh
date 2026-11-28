@@ -10,6 +10,7 @@ import { RULE_IDS, type RuleId, type RulePolicy } from '@/rules/types.js';
 export interface GuidelinesSettings {
   enabled: boolean;
   gateUnrecognized: boolean;
+  ttlTurns: number;
 }
 
 export interface RulesSettings extends RulePolicy {
@@ -18,6 +19,8 @@ export interface RulesSettings extends RulePolicy {
 
 export interface ReviewSettings {
   enabled: boolean;
+  maxPasses: number;
+  skipWhenVerified: boolean;
 }
 
 export interface PromptSettings {
@@ -80,9 +83,9 @@ const SECTION_KEYS = [
 type SectionKey = (typeof SECTION_KEYS)[number];
 
 const KNOWN_KEYS: Record<SectionKey, readonly string[]> = {
-  guidelines: ['enabled', 'gateUnrecognized'],
+  guidelines: ['enabled', 'gateUnrecognized', 'ttlTurns'],
   rules: ['enabled', 'blocking', 'notes', 'degradeAfter', 'resetAfter'],
-  review: ['enabled'],
+  review: ['enabled', 'maxPasses', 'skipWhenVerified'],
   prompt: ['contract', 'explain'],
   checks: ['enabled'],
   skills: ['enabled', 'packaged', 'monorepo', 'maxDepth'],
@@ -107,6 +110,7 @@ export const DEFAULTS: SideroomConfig = {
   guidelines: {
     enabled: true,
     gateUnrecognized: false,
+    ttlTurns: 1,
   },
   rules: {
     enabled: true,
@@ -123,6 +127,8 @@ export const DEFAULTS: SideroomConfig = {
   },
   review: {
     enabled: true,
+    maxPasses: 2,
+    skipWhenVerified: false,
   },
   prompt: {
     contract: true,
@@ -363,6 +369,7 @@ export function normalizeConfig(config: unknown): NormalizedConfig {
         'gateUnrecognized',
         DEFAULTS.guidelines.gateUnrecognized,
       ),
+      ttlTurns: guidelines.positive('ttlTurns', DEFAULTS.guidelines.ttlTurns),
     },
     rules: {
       enabled: rules.flag('enabled', DEFAULTS.rules.enabled),
@@ -373,6 +380,11 @@ export function normalizeConfig(config: unknown): NormalizedConfig {
     },
     review: {
       enabled: review.flag('enabled', DEFAULTS.review.enabled),
+      maxPasses: review.positive('maxPasses', DEFAULTS.review.maxPasses),
+      skipWhenVerified: review.flag(
+        'skipWhenVerified',
+        DEFAULTS.review.skipWhenVerified,
+      ),
     },
     prompt: {
       contract: prompt.flag('contract', DEFAULTS.prompt.contract),
