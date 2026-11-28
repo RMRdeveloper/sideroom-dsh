@@ -1,4 +1,5 @@
 import type { CheckContext, Finding } from '@/rules/types.js';
+import { maskCode } from '@/rules/detectors/code-mask.js';
 
 const DEBUG_PATTERNS: Record<string, readonly RegExp[]> = {
   typescript: [/console\.(?:log|debug|trace)\s*\(/, /^\s*debugger\s*;?\s*$/],
@@ -18,10 +19,15 @@ export function detectDebugArtifacts({
   if (active.length === 0) {
     return [];
   }
+  const inspected = maskCode(lines, {
+    keepComments: false,
+    hashComments: language === 'python',
+  });
   const findings: Finding[] = [];
-  for (const source of lines) {
-    if (active.some((pattern) => pattern.test(source))) {
-      findings.push({ rule: 'debug-artifacts', line: source.trim() });
+  for (let index = 0; index < lines.length; index += 1) {
+    const code = inspected[index] ?? '';
+    if (active.some((pattern) => pattern.test(code))) {
+      findings.push({ rule: 'debug-artifacts', line: lines[index].trim() });
     }
   }
   return findings;

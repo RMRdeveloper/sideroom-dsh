@@ -228,15 +228,45 @@ const CASES: readonly Case[] = [
     rule: 'swallowed-errors',
   },
   {
-    label: 'python inline except pass is not detected',
+    label: 'python inline except pass is detected',
     language: 'python',
     lines: ['except Exception: pass'],
+    rule: 'swallowed-errors',
+  },
+  {
+    label: 'python inline except return none is detected',
+    language: 'python',
+    lines: ['except Exception: return None'],
+    rule: 'swallowed-errors',
+  },
+  {
+    label: 'python inline except with real handler is fine',
+    language: 'python',
+    lines: ['except Exception as error: log(error)'],
     rule: null,
   },
   {
-    label: 'python inline except return none is not detected',
+    label: 'braced conditional with closing paren inside string literal is fine',
+    language: 'typescript',
+    lines: ['if (text.includes(\')\')) {', '  return true;', '}'],
+    rule: null,
+  },
+  {
+    label: 'debug call inside comment or string is ignored',
+    language: 'typescript',
+    lines: ['// console.log(value)', 'const sample = \'console.log(x)\';'],
+    rule: null,
+  },
+  {
+    label: 'python print inside comment is ignored',
     language: 'python',
-    lines: ['except Exception: return None'],
+    lines: ['# print(value)'],
+    rule: null,
+  },
+  {
+    label: 'stale marker inside string literal is ignored',
+    language: 'typescript',
+    lines: ['const url = \'https://example.com//TODO\';'],
     rule: null,
   },
   {

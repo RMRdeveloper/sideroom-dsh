@@ -1,4 +1,5 @@
 import type { CheckContext, Finding } from '@/rules/types.js';
+import { maskCode } from '@/rules/detectors/code-mask.js';
 
 const STALE_MARKER = /(?:\/\/|#|\/\*)\s*(?:TODO|FIXME|XXX|HACK)\b/i;
 const COMMENT_PREFIX = /^(?:\/\/|#)\s*(.*)$/;
@@ -6,11 +7,19 @@ const CODE_DECLARATION
   = /^(?:const|let|var|import|export|function|class|def|async\s+function)\s+[A-Za-z_$]/;
 const CODE_STATEMENT = /^(?:if|for|while|return|throw|await|try|catch)\b/;
 
-export function detectStaleComments({ lines }: CheckContext): Finding[] {
+export function detectStaleComments({
+  lines,
+  language,
+}: CheckContext): Finding[] {
+  const masked
+    = language === 'python'
+      ? lines
+      : maskCode(lines, { keepComments: true });
   const findings: Finding[] = [];
-  for (const source of lines) {
-    if (STALE_MARKER.test(source)) {
-      findings.push({ rule: 'stale-comments', line: source.trim() });
+  for (let index = 0; index < lines.length; index += 1) {
+    const inspected = masked[index] ?? '';
+    if (STALE_MARKER.test(inspected)) {
+      findings.push({ rule: 'stale-comments', line: lines[index].trim() });
     }
   }
   return findings;

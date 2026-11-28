@@ -1,5 +1,6 @@
 import { usesBraces } from '@/languages.js';
 import type { CheckContext, Finding } from '@/rules/types.js';
+import { maskCode } from '@/rules/detectors/code-mask.js';
 import {
   closingParen,
   isBlank,
@@ -23,11 +24,15 @@ function elseRemainder(statement: string): string | null {
   return match === null ? null : match[1].trim();
 }
 
-function bodyBindsWithoutBraces(
-  remainder: string,
-  lines: string[],
-  index: number,
-): boolean {
+function bodyBindsWithoutBraces({
+  remainder,
+  lines,
+  index,
+}: {
+  remainder: string;
+  lines: string[];
+  index: number;
+}): boolean {
   if (remainder.startsWith('{')) {
     return false;
   }
@@ -45,21 +50,18 @@ export function detectBracedConditionals({
   if (!usesBraces(language)) {
     return [];
   }
+  const masked = maskCode(lines, { keepComments: false });
   const findings: Finding[] = [];
   for (let index = 0; index < lines.length; index += 1) {
-    const trimmed = lines[index].trim();
-    if (
-      isBlank(trimmed)
-      || trimmed.startsWith('//')
-      || trimmed.startsWith('*')
-      || trimmed.startsWith('/*')
-    ) {
+    const code = (masked[index] ?? '').trim();
+    if (isBlank(code)) {
       continue;
     }
-    const statement = trimmed.replace(/^\}+\s*/, '');
+    const trimmed = lines[index].trim();
+    const statement = code.replace(/^\}+\s*/, '');
     const conditional = conditionalRemainder(statement);
     if (conditional !== null) {
-      if (bodyBindsWithoutBraces(conditional, lines, index)) {
+      if (bodyBindsWithoutBraces({ remainder: conditional, lines: masked, index })) {
         findings.push({ rule: 'braced-conditionals', line: trimmed });
       }
       continue;
@@ -69,7 +71,7 @@ export function detectBracedConditionals({
       continue;
     }
     if (alternative === '') {
-      const following = nextMeaningful(lines, index + 1);
+      const following = nextMeaningful(masked, index + 1);
       if (
         following !== null
         && !following.startsWith('{')

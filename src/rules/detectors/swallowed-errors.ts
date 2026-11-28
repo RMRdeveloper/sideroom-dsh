@@ -11,10 +11,11 @@ function pythonFindings(lines: string[]): Finding[] {
   const findings: Finding[] = [];
   for (let index = 0; index < lines.length; index += 1) {
     const trimmed = lines[index].trim();
-    if (!/^except\b.*:\s*(?:#.*)?$/.test(trimmed)) {
+    const header = /^except\b[^:]*:(.*)$/.exec(trimmed);
+    if (header === null) {
       continue;
     }
-    const inline = trimmed.replace(/^except\b.*?:\s*/, '').trim();
+    const inline = header[1].replace(/#.*$/, '').trim();
     if (inline !== '') {
       if (PYTHON_SWALLOW.test(inline)) {
         findings.push({ rule: 'swallowed-errors', line: trimmed });

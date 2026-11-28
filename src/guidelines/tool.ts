@@ -47,6 +47,7 @@ export function createGuidelinesTool({
         { type: 'text', text: (value as { content: string }).content },
       ],
     },
+    isConcurrencySafe: () => true,
     execute(args, exec): Promise<unknown> {
       const target = stringArgument(args, 'path').trim();
       const language = languageOfPath(target);

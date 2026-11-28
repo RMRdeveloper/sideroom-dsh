@@ -1,7 +1,13 @@
+import type { ToolErrorInfo } from '@deepseek-ai/dsh-tools';
 import type { GuidelinesSettings } from '@/config.js';
 import { GENERAL_LANGUAGE } from '@/languages.js';
 import type { RunStore } from '@/state/store.js';
 import { CONTRACT_SLOT } from '@/guidelines/slots.js';
+
+export const GATE_ERROR_INFO: ToolErrorInfo = {
+  name: 'SideroomGateError',
+  code: 'SIDEROOM_GUIDELINES_REQUIRED',
+};
 
 export interface GateTarget {
   target: string;
@@ -19,6 +25,7 @@ export interface GateInput {
 export interface Denial {
   kind: 'deny';
   reason: string;
+  info?: ToolErrorInfo;
 }
 
 export function coversLanguage(
@@ -59,6 +66,7 @@ function singleDenial(toolName: string, target: GateTarget): Denial {
   return {
     kind: 'deny',
     reason: `Sideroom gate: the coding guidelines are not loaded for this run, so this mutation is blocked. Call sideroom_guidelines with {"path": ${JSON.stringify(target.target)}} and retry this ${toolName}. The call returns the 20 canonical rules plus the matching language guide.`,
+    info: GATE_ERROR_INFO,
   };
 }
 
@@ -71,6 +79,7 @@ function manyDenial(toolName: string, targets: readonly GateTarget[]): Denial {
     reason: `Sideroom gate: the coding guidelines are not loaded for this run, so this mutation is blocked.
 Call sideroom_guidelines for each target and retry this ${toolName}:
 ${list}`,
+    info: GATE_ERROR_INFO,
   };
 }
 

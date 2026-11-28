@@ -30,6 +30,8 @@ test('both prompt sections are registered in order', () => {
   );
   assert.equal(sections[0].text, CONTRACT);
   assert.equal(sections[1].text, EXPLAIN);
+  assert.equal(sections[0].interpolate, false);
+  assert.equal(sections[1].interpolate, false);
 });
 
 test('a disabled prompt section is not registered', () => {

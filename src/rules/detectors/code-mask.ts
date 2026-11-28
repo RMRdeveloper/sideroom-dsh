@@ -1,5 +1,6 @@
 export interface MaskOptions {
   keepComments: boolean;
+  hashComments?: boolean;
 }
 
 type MaskState
@@ -32,6 +33,11 @@ export function maskCode(
       const character = line[index];
       const next = line[index + 1];
       if (state === 'code') {
+        if (options.hashComments === true && character === '#') {
+          state = 'line-comment';
+          output += options.keepComments ? '#' : ' ';
+          continue;
+        }
         if (character === '/' && next === '/') {
           state = 'line-comment';
           output += options.keepComments ? '//' : '  ';

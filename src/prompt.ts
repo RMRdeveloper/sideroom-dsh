@@ -4,6 +4,7 @@ export interface PromptSection {
   name: string;
   order: number;
   text: string;
+  interpolate: false;
 }
 
 const CONTRACT_TEXT = `## Sideroom quality gate
@@ -30,10 +31,16 @@ export function promptSections(settings: PromptSettings): PromptSection[] {
       name: 'sideroom.contract',
       order: 900,
       text: CONTRACT_TEXT,
+      interpolate: false,
     });
   }
   if (settings.explain) {
-    sections.push({ name: 'sideroom.explain', order: 901, text: EXPLAIN_TEXT });
+    sections.push({
+      name: 'sideroom.explain',
+      order: 901,
+      text: EXPLAIN_TEXT,
+      interpolate: false,
+    });
   }
   return sections;
 }

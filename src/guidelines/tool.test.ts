@@ -136,3 +136,8 @@ test('presentCall describes the target read', () => {
     rawInput: { path: '' },
   });
 });
+
+test('the guidelines tool opts into parallel execution', () => {
+  const { definition } = setup();
+  assert.equal(definition.isConcurrencySafe?.({ path: 'src/app.ts' }), true);
+});

@@ -89,3 +89,17 @@ test('an unclosed block comment masks following lines', () => {
   const masked = maskCode(['/* any', 'hidden'], CODE);
   assert.doesNotMatch(masked[1], /hidden/);
 });
+
+test('hash comments are masked or preserved when enabled', () => {
+  const [masked] = maskCode(['value = 1 # print(x)'], {
+    keepComments: false,
+    hashComments: true,
+  });
+  assert.doesNotMatch(masked, /print/);
+  assert.match(masked, /value = 1/);
+  const [kept] = maskCode(['value = 1 # print(x)'], {
+    keepComments: true,
+    hashComments: true,
+  });
+  assert.match(kept, /# print\(x\)/);
+});

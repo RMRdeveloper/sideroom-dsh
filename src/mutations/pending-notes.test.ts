@@ -27,3 +27,12 @@ test('clear removes every pending call', () => {
   assert.equal(notes.take('call-1'), undefined);
   assert.equal(notes.take('call-2'), undefined);
 });
+
+test('clear with an agent id removes only that agent pending calls', () => {
+  const notes = createPendingNotes();
+  notes.rememberForAgent({ agentId: 'agent-a', callId: 'call-1', notes: [NOTE] });
+  notes.rememberForAgent({ agentId: 'agent-b', callId: 'call-2', notes: [NOTE] });
+  notes.clear('agent-a');
+  assert.equal(notes.take('call-1'), undefined);
+  assert.deepEqual(notes.take('call-2'), [NOTE]);
+});

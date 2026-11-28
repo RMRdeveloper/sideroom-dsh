@@ -1,4 +1,9 @@
-export function reportError(error: unknown): void {
+export type WarningSink = (message: string) => void;
+
+export function reportError(
+  error: unknown,
+  warn: WarningSink = console.warn,
+): void {
   const message = error instanceof Error ? error.message : String(error);
-  console.warn(`sideroom-dsh: ${message}`);
+  warn(`sideroom-dsh: ${message}`);
 }

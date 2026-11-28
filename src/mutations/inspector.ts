@@ -1,3 +1,4 @@
+import type { ToolErrorInfo } from '@deepseek-ai/dsh-tools';
 import type { GuidelinesSettings, RulesSettings } from '@/config.js';
 import { isMutationTool } from '@/dsh/tool-names.js';
 import { GENERAL_LANGUAGE, languageOfPath } from '@/languages.js';
@@ -12,6 +13,11 @@ import { blockedReason } from '@/rules/report.js';
 import type { Finding } from '@/rules/types.js';
 import type { MutationInspection } from '@/mutations/changes.js';
 import type { PendingNote, PendingNotes } from '@/mutations/pending-notes.js';
+
+export const RULE_ERROR_INFO: ToolErrorInfo = {
+  name: 'SideroomRuleError',
+  code: 'SIDEROOM_RULE_BLOCKED',
+};
 
 export interface InspectorSettings {
   guidelines: GuidelinesSettings;
@@ -54,6 +60,7 @@ export function createMutationInspector({
       blocks: [],
       notes: [],
     };
+    const collected: Array<{ path: string; findings: Finding[] }> = [];
     for (const change of call.changes) {
       if (change.path === '' || change.added.length === 0) {
         continue;
@@ -62,19 +69,35 @@ export function createMutationInspector({
       if (language === GENERAL_LANGUAGE) {
         continue;
       }
-      const evaluation = evaluate({
+      collected.push({
+        path: change.path,
         findings: collectFindings({ lines: change.added, language }),
+      });
+    }
+    const blockingSet = new Set(settings.rules.blocking);
+    const ordered = [
+      ...collected.filter((entry) =>
+        entry.findings.some((finding) => blockingSet.has(finding.rule)),
+      ),
+      ...collected.filter(
+        (entry) =>
+          !entry.findings.some((finding) => blockingSet.has(finding.rule)),
+      ),
+    ];
+    for (const entry of ordered) {
+      const evaluation = evaluate({
+        findings: entry.findings,
         config: settings.rules,
         breaker: store.breaker,
         agentId: call.agentId,
       });
       if (evaluation.blocks.length > 0) {
-        outcome.blockedFilePath = change.path;
+        outcome.blockedFilePath = entry.path;
         outcome.blocks = evaluation.blocks;
         return outcome;
       }
       if (evaluation.notes.length > 0) {
-        outcome.notes.push({ target: change.path, notes: evaluation.notes });
+        outcome.notes.push({ target: entry.path, notes: evaluation.notes });
       }
     }
     return outcome;
@@ -107,10 +130,15 @@ export function createMutationInspector({
           filePath: outcome.blockedFilePath,
           blocks: outcome.blocks,
         }),
+        info: RULE_ERROR_INFO,
       };
     }
     if (outcome.notes.length > 0) {
-      notes.remember(call.callId, outcome.notes);
+      notes.rememberForAgent({
+        agentId: call.agentId,
+        callId: call.callId,
+        notes: outcome.notes,
+      });
     }
     return null;
   }

@@ -162,5 +162,31 @@ test('a blocking line in the second file names that file', async () => {
     ),
   );
   assert.equal(denial?.kind, 'deny');
+  assert.equal(denial?.info?.code, 'SIDEROOM_RULE_BLOCKED');
   assert.match(denial?.reason ?? '', /src\/second\.ts/);
+});
+
+test('a blocking violation in a second file does not advance clean counters on the first file', async () => {
+  const store = loadedStore();
+  const notes = createPendingNotes();
+  const inspector = createMutationInspector({
+    settings: {
+      guidelines: { enabled: true, gateUnrecognized: false },
+      rules: { ...DEFAULTS.rules, enabled: true, degradeAfter: 2, resetAfter: 1 },
+    },
+    store,
+    notes,
+  });
+  store.breaker('agent-1', 'braced-conditionals').blocks = 1;
+  const denial = await inspector.inspect(
+    inspection(
+      [
+        { path: 'src/first.ts', added: ['export const a = 1;'] },
+        { path: 'src/second.ts', added: ['if (!user) return 0;'] },
+      ],
+      'apply_patch',
+    ),
+  );
+  assert.equal(denial?.kind, 'deny');
+  assert.equal(store.breaker('agent-1', 'braced-conditionals').blocks, 2);
 });

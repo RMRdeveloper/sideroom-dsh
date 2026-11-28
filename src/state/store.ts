@@ -24,6 +24,7 @@ export interface RunStore {
   pendingReview(agentId: string): PendingReview | null;
   markReviewSent(agentId: string): void;
   breaker(agentId: string, rule: string): RuleCounter;
+  forgetAgent(agentId: string): void;
 }
 
 export function createRunStore(): RunStore {
@@ -100,6 +101,10 @@ export function createRunStore(): RunStore {
     return counter;
   }
 
+  function forgetAgent(agentId: string): void {
+    runs.delete(agentId);
+  }
+
   return {
     beginTurn,
     markLoaded,
@@ -108,5 +113,6 @@ export function createRunStore(): RunStore {
     pendingReview,
     markReviewSent,
     breaker,
+    forgetAgent,
   };
 }
