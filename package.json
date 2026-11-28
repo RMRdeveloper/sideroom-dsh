@@ -65,7 +65,7 @@
     "build:client": "node scripts/build-client.mjs"
   },
   "lint-staged": {
-    "*.{ts,mjs,js}": "eslint --fix"
+    "*.{ts,tsx,mjs,js}": "eslint --fix"
   },
   "engines": {
     "node": ">=20",

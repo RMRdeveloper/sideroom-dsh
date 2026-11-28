@@ -239,6 +239,10 @@ async function verifyExtractedEntry(tarball, workDirectory) {
 
   const module = await import(pathToFileURL(entry).href);
   check(typeof module.apply === 'function', 'lib/index.js: must export apply()');
+  check(
+    typeof module.Config?.['~standard']?.validate === 'function',
+    'lib/index.js: must export a Standard Schema Config validator',
+  );
   check(module.name === 'sideroom-dsh', 'lib/index.js: name export drifted');
   check(
     Array.isArray(module.inject) && module.inject.includes('tools'),
@@ -319,12 +323,21 @@ try {
   await verifyLocale();
   verifyIcon();
 
-  const output = run('npm', [
-    'pack',
-    '--json',
-    '--pack-destination',
-    workDirectory,
-  ]);
+  const output = run(
+    'npm',
+    [
+      'pack',
+      '--json',
+      '--pack-destination',
+      workDirectory,
+    ],
+    {
+      env: {
+        ...process.env,
+        npm_config_cache: join(workDirectory, 'npm-cache'),
+      },
+    },
+  );
   const [packed] = JSON.parse(output);
   check(packed !== undefined, 'npm pack produced no artifact');
   if (packed === undefined) {

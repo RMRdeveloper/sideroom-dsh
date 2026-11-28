@@ -140,6 +140,20 @@ The bundle patch ships these defaults:
         prompt: { contract: true, explain: true }
         checks: { enabled: true }
         skills: { enabled: true, packaged: true, monorepo: true, maxDepth: 3 }
+        jev:
+          enabled: false
+          keyEnv: TYPESAFE_API_KEY
+          endpoint: https://api.typesafe.ai/v1/systemone
+          model: jev-latest
+          cutoff: 0.8
+          gate: 0.6
+          maxNotes: 3
+          timeoutMs: 3000
+          maxRelatedFiles: 4
+          scanForConsumers: false
+          reviewPlans: true
+          reviewWorkflows: true
+          calibrate: false
 ```
 
 Every block is optional; the defaults above apply to missing keys. Unknown keys warn, and a wrong type
