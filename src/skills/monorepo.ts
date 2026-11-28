@@ -9,7 +9,7 @@ import type {
   SkillProviderObservation,
 } from '@deepseek-ai/dsh-skill';
 import { isMissingPathError } from '@/errors.js';
-import { parseFrontmatter } from '@/skills/frontmatter.js';
+import { booleanField, parseFrontmatter } from '@/skills/frontmatter.js';
 
 const PROVIDER_NAME = 'sideroom-monorepo';
 
@@ -61,13 +61,25 @@ async function childDirectories(directory: string): Promise<string[]> {
   return children;
 }
 
-async function directoriesAtDepth(
-  root: string,
-  maxDepth: number,
-): Promise<DirectoryAtDepth[]> {
+function isAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
+async function directoriesAtDepth({
+  root,
+  maxDepth,
+  signal,
+}: {
+  root: string;
+  maxDepth: number;
+  signal?: AbortSignal;
+}): Promise<{ directories: DirectoryAtDepth[]; complete: boolean }> {
   const visited: DirectoryAtDepth[] = [];
   let frontier: string[] = [root];
   for (let depth = 1; depth <= maxDepth; depth += 1) {
+    if (isAborted(signal)) {
+      return { directories: visited, complete: false };
+    }
     const next: string[] = [];
     for (const directory of frontier) {
       next.push(...(await childDirectories(directory)));
@@ -80,7 +92,7 @@ async function directoriesAtDepth(
     }
     frontier = next;
   }
-  return visited;
+  return { directories: visited, complete: true };
 }
 
 async function skillFiles(skillsDirectory: string): Promise<string[]> {
@@ -153,7 +165,14 @@ async function candidateFor(
     name,
     description,
     whenToUse: parsed.fields.whenToUse,
-    invocation: { modelInvocable: true, userInvocable: true },
+    invocation: {
+      modelInvocable: !booleanField(
+        parsed.fields,
+        'disable-model-invocation',
+        false,
+      ),
+      userInvocable: booleanField(parsed.fields, 'user-invocable', true),
+    },
     source: 'custom',
     provider: PROVIDER_NAME,
     path: file,
@@ -165,16 +184,23 @@ async function candidateFor(
 export function createMonorepoProvider(
   maxDepth: number,
 ): (control: SkillProviderControl) => SkillProvider {
-  return () => ({
+  return (control) => ({
     name: PROVIDER_NAME,
 
     async list(options: SkillLookupOptions): Promise<SkillProviderObservation> {
+      const signal = options.signal ?? control.signal;
+      if (signal.aborted) {
+        return { candidates: [], complete: false };
+      }
       const root = options.cwd ?? process.cwd();
-      const directories = await directoriesAtDepth(root, maxDepth);
+      const discovered = await directoriesAtDepth({ root, maxDepth, signal });
       const found: SkillCandidate[] = [];
       const seen = new Set<string>();
 
-      for (const directory of directories) {
+      for (const directory of discovered.directories) {
+        if (signal.aborted) {
+          return { candidates: found, complete: false };
+        }
         for (const skillRoot of SKILL_ROOTS) {
           const files = await skillFiles(
             join(directory.path, skillRoot.segment),
@@ -193,7 +219,7 @@ export function createMonorepoProvider(
         }
       }
 
-      return { candidates: found, complete: true };
+      return { candidates: found, complete: discovered.complete };
     },
 
     async get(candidate: SkillCandidate): Promise<SkillDefinition | undefined> {

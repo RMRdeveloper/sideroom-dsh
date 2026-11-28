@@ -236,3 +236,42 @@ test('a skill file with no frontmatter keeps the raw body', async () => {
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('invocation flags follow frontmatter in monorepo skills', async () => {
+  const root = await fixture({
+    'pkg/.dsh/skills/manual.md': SKILL(
+      'manual',
+      'disable-model-invocation: true\nuser-invocable: false\n',
+    ),
+  });
+  try {
+    const [candidate] = (await listed(provider(), root)).candidates;
+    assert.deepEqual(candidate?.invocation, {
+      modelInvocable: false,
+      userInvocable: false,
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('an aborted lookup returns an incomplete observation', async () => {
+  const root = await fixture({
+    'pkg/.dsh/skills/one.md': SKILL('one'),
+  });
+  try {
+    const controller = new AbortController();
+    controller.abort();
+    const result = await provider().list({
+      cwd: root,
+      signal: controller.signal,
+    });
+    const observation = isObservation(result)
+      ? result
+      : { candidates: result, complete: true };
+    assert.equal(observation.complete, false);
+    assert.deepEqual(observation.candidates, []);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
