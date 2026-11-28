@@ -1,3 +1,4 @@
+import { DEFAULT_JEV_KEY_ENV } from '@/shared/jev-contract.js';
 import {
   JEV_CUTOFF,
   JEV_ENDPOINT,
@@ -138,7 +139,7 @@ export const DEFAULTS: SideroomConfig = {
   },
   jev: {
     enabled: false,
-    keyEnv: 'TYPESAFE_API_KEY',
+    keyEnv: DEFAULT_JEV_KEY_ENV,
     endpoint: JEV_ENDPOINT,
     model: JEV_MODEL,
     cutoff: JEV_CUTOFF,
@@ -157,6 +158,7 @@ interface SectionReader {
   flag(key: string, fallback: boolean): boolean;
   count(key: string, fallback: number): number;
   text(key: string, fallback: string): string;
+  url(key: string, fallback: string): string;
   ratio(key: string, fallback: number): number;
   positive(key: string, fallback: number): number;
   ruleIds(key: string, fallback: RuleId[]): RuleId[];
@@ -235,6 +237,33 @@ function readerFor(
       return candidate.trim();
     },
 
+    url(name: string, fallback: string): string {
+      const candidate = section[name];
+      if (candidate === undefined) {
+        return fallback;
+      }
+      if (typeof candidate !== 'string' || candidate.trim() === '') {
+        throw new Error(
+          `sideroom-dsh: ${path}.${name} must be a non-empty string`,
+        );
+      }
+      const trimmed = candidate.trim();
+      let parsed: URL;
+      try {
+        parsed = new URL(trimmed);
+      } catch {
+        throw new Error(
+          `sideroom-dsh: ${path}.${name} must be a valid http or https URL`,
+        );
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error(
+          `sideroom-dsh: ${path}.${name} must be a valid http or https URL`,
+        );
+      }
+      return trimmed;
+    },
+
     ratio(name: string, fallback: number): number {
       const candidate = section[name];
       if (candidate === undefined) {
@@ -311,17 +340,21 @@ export function normalizeConfig(config: unknown): NormalizedConfig {
     }
   }
 
-  const guidelines = readerFor(source, 'guidelines');
-  const rules = readerFor(source, 'rules');
-  const review = readerFor(source, 'review');
-  const prompt = readerFor(source, 'prompt');
-  const checks = readerFor(source, 'checks');
-  const skills = readerFor(source, 'skills');
-  const jev = readerFor(source, 'jev');
+  const readers: Record<SectionKey, SectionReader> = {
+    guidelines: readerFor(source, 'guidelines'),
+    rules: readerFor(source, 'rules'),
+    review: readerFor(source, 'review'),
+    prompt: readerFor(source, 'prompt'),
+    checks: readerFor(source, 'checks'),
+    skills: readerFor(source, 'skills'),
+    jev: readerFor(source, 'jev'),
+  };
 
   for (const key of SECTION_KEYS) {
-    warnings.push(...readerFor(source, key).unknown(KNOWN_KEYS[key]));
+    warnings.push(...readers[key].unknown(KNOWN_KEYS[key]));
   }
+
+  const { guidelines, rules, review, prompt, checks, skills, jev } = readers;
 
   const settings: SideroomConfig = {
     guidelines: {
@@ -357,7 +390,7 @@ export function normalizeConfig(config: unknown): NormalizedConfig {
     jev: {
       enabled: jev.flag('enabled', DEFAULTS.jev.enabled),
       keyEnv: jev.text('keyEnv', DEFAULTS.jev.keyEnv),
-      endpoint: jev.text('endpoint', DEFAULTS.jev.endpoint),
+      endpoint: jev.url('endpoint', DEFAULTS.jev.endpoint),
       model: jev.text('model', DEFAULTS.jev.model),
       cutoff: jev.ratio('cutoff', DEFAULTS.jev.cutoff),
       gate: jev.ratio('gate', DEFAULTS.jev.gate),
@@ -390,3 +423,35 @@ export function normalizeConfig(config: unknown): NormalizedConfig {
 
   return { settings, warnings };
 }
+
+export interface StandardSchemaIssue {
+  readonly message: string;
+}
+
+export type StandardSchemaResult<T>
+  = | { readonly value: T; readonly issues?: undefined }
+    | { readonly issues: readonly StandardSchemaIssue[] };
+
+export interface ConfigSchema {
+  readonly '~standard': {
+    readonly version: 1;
+    readonly vendor: string;
+    validate(value: unknown): StandardSchemaResult<unknown>;
+  };
+}
+
+export const Config: ConfigSchema = {
+  '~standard': {
+    version: 1,
+    vendor: 'sideroom-dsh',
+    validate(value: unknown): StandardSchemaResult<unknown> {
+      try {
+        normalizeConfig(value);
+        return { value };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        return { issues: [{ message }] };
+      }
+    },
+  },
+};

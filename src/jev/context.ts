@@ -68,6 +68,7 @@ export interface RelatedSourceInput {
   cwd: string;
   path: string;
   body: string;
+  signal?: AbortSignal;
 }
 
 export interface RelatedSourceResult {
@@ -77,6 +78,22 @@ export interface RelatedSourceResult {
 
 export interface RelatedSource {
   collect(input: RelatedSourceInput): Promise<RelatedSourceResult>;
+}
+
+export function isSensitivePath(path: string): boolean {
+  for (const segment of path.split(/[/\\]/u)) {
+    if (segment === '' || segment === '.' || segment === '..') {
+      continue;
+    }
+    if (segment.startsWith('.') || SENSITIVE_NAME.test(segment)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
 }
 
 export function createRelatedSource({
@@ -90,20 +107,42 @@ export function createRelatedSource({
     cwd,
     path,
     body,
+    signal,
   }: RelatedSourceInput): Promise<RelatedSourceResult> {
     if (fs === undefined) {
       return { files: [], partial: true };
     }
-    const imported = await collectImports({ cwd, path, body, fs });
+    if (isAborted(signal)) {
+      return { files: [], partial: true };
+    }
+    const imported = await collectImports({
+      cwd,
+      path,
+      body,
+      fs,
+      maxBytes: maxCandidateBytes,
+      signal,
+    });
     const files = [...imported.files];
     let partial = imported.partial;
-    if (files.length < settings.maxFiles) {
-      const testFile = await collectCompanionTest({ cwd, path, fs });
-      if (testFile !== undefined) {
-        files.push(testFile);
+    if (files.length < settings.maxFiles && !isAborted(signal)) {
+      const testOutcome = await collectCompanionTest({
+        cwd,
+        path,
+        fs,
+        maxBytes: maxCandidateBytes,
+        signal,
+      });
+      if (testOutcome.file !== undefined) {
+        files.push(testOutcome.file);
       }
+      partial = partial || testOutcome.partial;
     }
-    if (settings.scanForConsumers && files.length < settings.maxFiles) {
+    if (
+      settings.scanForConsumers
+      && files.length < settings.maxFiles
+      && !isAborted(signal)
+    ) {
       const consumers = await collectConsumers({
         cwd,
         path,
@@ -112,6 +151,7 @@ export function createRelatedSource({
         maxFiles: maxScanFiles,
         maxDepth: maxScanDepth,
         limit: settings.maxFiles - files.length,
+        signal,
       });
       files.push(...consumers.files);
       partial = partial || consumers.partial;
@@ -127,24 +167,43 @@ async function collectImports({
   path,
   body,
   fs,
+  maxBytes,
+  signal,
 }: {
   cwd: string;
   path: string;
   body: string;
   fs: RelatedFileSystem;
+  maxBytes: number;
+  signal?: AbortSignal;
 }): Promise<{ files: JevRelatedFile[]; partial: boolean }> {
   const candidates = [...references(path, body)];
   const files: JevRelatedFile[] = [];
-  const partial = candidates.length > MAX_RELATED_PROBES;
+  let partial = candidates.length > MAX_RELATED_PROBES;
   for (const candidate of candidates) {
+    if (signal?.aborted === true) {
+      return { files, partial: true };
+    }
+    if (isSensitivePath(candidate)) {
+      continue;
+    }
     if (files.length >= MAX_RELATED_PROBES) {
       return { files, partial: true };
     }
-    const resolved = await resolveModule({ cwd, requested: candidate, fs });
-    if (resolved === undefined || resolved.path === path) {
+    const resolved = await resolveModule({
+      cwd,
+      requested: candidate,
+      fs,
+      maxBytes,
+      signal,
+    });
+    if (resolved.oversized) {
+      partial = true;
+    }
+    if (resolved.file === undefined || resolved.file.path === path) {
       continue;
     }
-    files.push({ ...resolved, relation: 'imported' });
+    files.push({ ...resolved.file, relation: 'imported' });
   }
   return { files, partial };
 }
@@ -153,19 +212,40 @@ async function collectCompanionTest({
   cwd,
   path,
   fs,
+  maxBytes,
+  signal,
 }: {
   cwd: string;
   path: string;
   fs: RelatedFileSystem;
-}): Promise<JevRelatedFile | undefined> {
+  maxBytes: number;
+  signal?: AbortSignal;
+}): Promise<{ file: JevRelatedFile | undefined; partial: boolean }> {
+  let partial = false;
   for (const candidate of companionTestPaths(path)) {
-    const resolved = await readCandidate({ cwd, path: candidate, fs });
-    if (resolved === undefined) {
+    if (signal?.aborted === true) {
+      return { file: undefined, partial: true };
+    }
+    if (isSensitivePath(candidate)) {
       continue;
     }
-    return { ...resolved, relation: 'test' };
+    const resolved = await readCandidate({
+      cwd,
+      path: candidate,
+      fs,
+      maxBytes,
+      signal,
+    });
+    if (resolved.oversized) {
+      partial = true;
+      continue;
+    }
+    if (resolved.file === undefined) {
+      continue;
+    }
+    return { file: { ...resolved.file, relation: 'test' }, partial };
   }
-  return undefined;
+  return { file: undefined, partial };
 }
 
 async function collectConsumers({
@@ -176,6 +256,7 @@ async function collectConsumers({
   maxFiles,
   maxDepth,
   limit,
+  signal,
 }: {
   cwd: string;
   path: string;
@@ -184,6 +265,7 @@ async function collectConsumers({
   maxFiles: number;
   maxDepth: number;
   limit: number;
+  signal?: AbortSignal;
 }): Promise<{ files: JevRelatedFile[]; partial: boolean }> {
   const requested = modulePath(path);
   const files: JevRelatedFile[] = [];
@@ -193,6 +275,9 @@ async function collectConsumers({
   const queue: Array<{ target: FsTargetLike; relative: string; depth: number }>
     = [{ target: root, relative: '', depth: 0 }];
   while (queue.length > 0) {
+    if (isAborted(signal)) {
+      return { files, partial: true };
+    }
     const directory = queue.shift();
     if (directory === undefined) {
       break;
@@ -201,13 +286,13 @@ async function collectConsumers({
       partial = true;
       continue;
     }
-    const entries = await listOrReport(fs, directory.target);
+    const entries = await listOrReport({ fs, target: directory.target, signal });
     if (entries === undefined) {
       partial = true;
       continue;
     }
     for (const entry of entries) {
-      if (visited >= maxFiles) {
+      if (isAborted(signal) || visited >= maxFiles) {
         return { files, partial: true };
       }
       if (entry.name.startsWith('.') || SENSITIVE_NAME.test(entry.name)) {
@@ -241,7 +326,7 @@ async function collectConsumers({
         partial = true;
         continue;
       }
-      const consumerBody = await textOrReport(fs, entry.target);
+      const consumerBody = await textOrReport({ fs, target: entry.target, signal });
       if (consumerBody === undefined) {
         partial = true;
         continue;
@@ -258,68 +343,105 @@ async function collectConsumers({
   return { files, partial };
 }
 
-async function listOrReport(
-  fs: RelatedFileSystem,
-  target: FsTargetLike,
-): Promise<FsEntryLike[] | undefined> {
+async function listOrReport({
+  fs,
+  target,
+  signal,
+}: {
+  fs: RelatedFileSystem;
+  target: FsTargetLike;
+  signal?: AbortSignal;
+}): Promise<FsEntryLike[] | undefined> {
   try {
-    return await fs.listDir(target);
+    return await fs.listDir(target, signal);
   } catch (error) {
     reportError(error);
     return undefined;
   }
 }
 
-async function textOrReport(
-  fs: RelatedFileSystem,
-  target: FsTargetLike,
-): Promise<string | undefined> {
+async function textOrReport({
+  fs,
+  target,
+  signal,
+}: {
+  fs: RelatedFileSystem;
+  target: FsTargetLike;
+  signal?: AbortSignal;
+}): Promise<string | undefined> {
   try {
-    return await fs.readText(target);
+    return await fs.readText(target, signal);
   } catch (error) {
     reportError(error);
     return undefined;
   }
+}
+
+interface CandidateOutcome {
+  file: { path: string; body: string } | undefined;
+  oversized: boolean;
 }
 
 async function resolveModule({
   cwd,
   requested,
   fs,
+  maxBytes,
+  signal,
 }: {
   cwd: string;
   requested: string;
   fs: RelatedFileSystem;
-}): Promise<{ path: string; body: string } | undefined> {
+  maxBytes: number;
+  signal?: AbortSignal;
+}): Promise<CandidateOutcome> {
   const probes = [
     ...PROBE_EXTENSIONS.map((extension) => `${requested}${extension}`),
     ...PROBE_INDEXES.map((index) => `${requested}/${index}`),
   ];
+  let oversized = false;
   for (const probe of probes) {
-    const candidate = await readCandidate({ cwd, path: probe, fs });
-    if (candidate !== undefined) {
-      return candidate;
+    if (signal?.aborted === true) {
+      return { file: undefined, oversized };
+    }
+    const candidate = await readCandidate({
+      cwd,
+      path: probe,
+      fs,
+      maxBytes,
+      signal,
+    });
+    if (candidate.oversized) {
+      oversized = true;
+      continue;
+    }
+    if (candidate.file !== undefined) {
+      return { file: candidate.file, oversized };
     }
   }
-  return undefined;
+  return { file: undefined, oversized };
 }
 
 async function readCandidate({
   cwd,
   path,
   fs,
+  maxBytes,
+  signal,
 }: {
   cwd: string;
   path: string;
   fs: RelatedFileSystem;
-}): Promise<{ path: string; body: string } | undefined> {
+  maxBytes: number;
+  signal?: AbortSignal;
+}): Promise<CandidateOutcome> {
   try {
-    return await readFile({ cwd, path, fs });
+    return await readFile({ cwd, path, fs, maxBytes, signal });
   } catch (error) {
     if (!isAbsentError(error)) {
       throw error;
     }
-    return undefined;
+    return { file: undefined, oversized: false };
   }
 }
 
@@ -327,17 +449,28 @@ async function readFile({
   cwd,
   path,
   fs,
+  maxBytes,
+  signal,
 }: {
   cwd: string;
   path: string;
   fs: RelatedFileSystem;
-}): Promise<{ path: string; body: string } | undefined> {
+  maxBytes: number;
+  signal?: AbortSignal;
+}): Promise<CandidateOutcome> {
   const target = await fs.resolve(path, { cwd });
-  const metadata = await fs.stat(target);
+  const metadata = await fs.stat(target, signal);
   if (metadata?.type !== 'file') {
-    return undefined;
+    return { file: undefined, oversized: false };
   }
-  return { path, body: await fs.readText(target) };
+  if ((metadata.size ?? 0) > maxBytes) {
+    return { file: undefined, oversized: true };
+  }
+  const body = await fs.readText(target, signal);
+  if (Buffer.byteLength(body) > maxBytes) {
+    return { file: undefined, oversized: true };
+  }
+  return { file: { path, body }, oversized: false };
 }
 
 function isAbsentError(error: unknown): boolean {

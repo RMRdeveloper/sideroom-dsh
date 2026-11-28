@@ -1,13 +1,17 @@
 import type { JevKey } from '@/jev/key.js';
-import { JEV_STATUS, type JevStatus } from '@/jev/state.js';
+import {
+  JEV_KEY_SOURCE,
+  JEV_NO_MUTED_RULES,
+  JEV_OFF_STATUS,
+  JEV_REPORT_FIELD,
+  JEV_STATUS,
+  type JevKeySource,
+  type JevReportStatus,
+  type JevStatus,
+} from '@/shared/jev-contract.js';
 
-export const NO_KEY_SOURCE = 'missing';
-export const JEV_OFF_STATUS = 'off';
-const KEY_ENV_FIELD = 'keyEnv';
-const NO_MUTED_RULES = 'none';
-
-export type JevKeySource = JevKey['origin'] | typeof NO_KEY_SOURCE;
-export type JevReportStatus = JevStatus | typeof JEV_OFF_STATUS;
+export const NO_KEY_SOURCE = JEV_KEY_SOURCE.missing;
+export { JEV_OFF_STATUS, type JevKeySource, type JevReportStatus };
 
 export interface JevReportInput {
   enabled: boolean;
@@ -71,15 +75,15 @@ function reportStatusOf({
 export function formatJevReport(report: JevReport): string {
   const lines = [
     'Jev review',
-    `enabled: ${report.enabled}`,
-    `${KEY_ENV_FIELD}: ${report.keyEnv}`,
-    `key: ${report.keySource}`,
-    `model: ${report.model}`,
-    `status: ${report.status}`,
-    `calls: ${report.calls}`,
-    `cutoff: ${report.cutoff}`,
-    `gate: ${report.gate}`,
-    `muted: ${report.muted.length === 0 ? NO_MUTED_RULES : report.muted.join(', ')}`,
+    `${JEV_REPORT_FIELD.enabled}: ${report.enabled}`,
+    `${JEV_REPORT_FIELD.keyEnv}: ${report.keyEnv}`,
+    `${JEV_REPORT_FIELD.key}: ${report.keySource}`,
+    `${JEV_REPORT_FIELD.model}: ${report.model}`,
+    `${JEV_REPORT_FIELD.status}: ${report.status}`,
+    `${JEV_REPORT_FIELD.calls}: ${report.calls}`,
+    `${JEV_REPORT_FIELD.cutoff}: ${report.cutoff}`,
+    `${JEV_REPORT_FIELD.gate}: ${report.gate}`,
+    `${JEV_REPORT_FIELD.muted}: ${report.muted.length === 0 ? JEV_NO_MUTED_RULES : report.muted.join(', ')}`,
   ];
   const hint = hintFor(report);
   return hint === undefined ? lines.join('\n') : [...lines, hint].join('\n');

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DEFAULTS, normalizeConfig } from '@/config.js';
+import { Config, DEFAULTS, normalizeConfig } from '@/config.js';
 
 test('an absent config resolves to the shipped defaults', () => {
   const { settings, warnings } = normalizeConfig(undefined);
@@ -415,4 +415,25 @@ test('a text setting is trimmed', () => {
       .settings.jev.endpoint,
     'https://example.test',
   );
+});
+
+test('a malformed or non-http Jev endpoint fails fast', () => {
+  assert.throws(
+    () => normalizeConfig({ jev: { endpoint: 'not a url' } }),
+    /config\.jev\.endpoint must be a valid http or https URL/,
+  );
+  assert.throws(
+    () => normalizeConfig({ jev: { endpoint: 'ftp://example.test/api' } }),
+    /config\.jev\.endpoint must be a valid http or https URL/,
+  );
+});
+
+test('the exported Standard Schema Config validates candidate configs', () => {
+  const valid = Config['~standard'].validate({ jev: { enabled: true } });
+  assert.equal(valid.issues, undefined);
+  assert.deepEqual(valid.value, { jev: { enabled: true } });
+
+  const invalid = Config['~standard'].validate({ jev: { cutoff: 2 } });
+  assert.equal(invalid.issues?.length, 1);
+  assert.match(invalid.issues?.[0]?.message ?? '', /config\.jev\.cutoff/);
 });

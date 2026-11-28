@@ -91,3 +91,19 @@ test('the floor and the minimum are configurable', () => {
   assert.deepEqual([...metrics.muted(1, 0.5)], ['fail-fast']);
   assert.deepEqual([...metrics.muted(2, 0.5)], []);
 });
+
+test('settling one agent does not expire another agent pending notes', () => {
+  const metrics = createJevMetrics();
+  metrics.delivered([note('src/app.ts', 'fail-fast')], 1, 'agent-a');
+  metrics.settle(10, 'agent-b');
+  metrics.mutation('src/app.ts', 2, 'agent-a');
+  assert.equal(metrics.snapshot().rules['fail-fast']?.accepted, 1);
+});
+
+test('forgetAgent drops pending notes for the disposed agent', () => {
+  const metrics = createJevMetrics();
+  metrics.delivered([note('src/app.ts', 'fail-fast')], 1, 'agent-a');
+  metrics.forgetAgent('agent-a');
+  metrics.mutation('src/app.ts', 2, 'agent-a');
+  assert.equal(metrics.snapshot().rules['fail-fast']?.accepted, 0);
+});

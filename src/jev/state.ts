@@ -1,24 +1,17 @@
 import type { JevFailure } from '@/jev/client.js';
 import { findingKey, type JevNote } from '@/jev/model.js';
+import { JEV_STATUS, type JevStatus } from '@/shared/jev-contract.js';
+
+export { JEV_STATUS, type JevStatus };
 
 export const JEV_TRANSIENT_FAILURE_LIMIT = 3;
-
-export const JEV_STATUS = {
-  ready: 'ready',
-  noKey: 'noKey',
-  quota: 'quota',
-  auth: 'auth',
-  rateLimited: 'rateLimited',
-  unavailable: 'unavailable',
-} as const;
-
-export type JevStatus = (typeof JEV_STATUS)[keyof typeof JEV_STATUS];
 
 export interface JevState {
   halted: JevStatus | undefined;
   transientFailures: number;
   rateLimitedThisTurn: boolean;
   lastModel: string | undefined;
+  lastKeyFingerprint: string | undefined;
   calls: number;
   turns: Map<string, number>;
   noted: Map<string, Set<string>>;
@@ -31,6 +24,7 @@ export function createJevState(): JevState {
     transientFailures: 0,
     rateLimitedThisTurn: false,
     lastModel: undefined,
+    lastKeyFingerprint: undefined,
     calls: 0,
     turns: new Map(),
     noted: new Map(),
@@ -99,7 +93,21 @@ export function registerSuccess(state: JevState): void {
   state.transientFailures = 0;
 }
 
-export function rememberNote(
+export function syncKeyFingerprint(
+  state: JevState,
+  fingerprint: string,
+): void {
+  if (
+    state.halted === JEV_STATUS.auth
+    && state.lastKeyFingerprint !== undefined
+    && state.lastKeyFingerprint !== fingerprint
+  ) {
+    state.halted = undefined;
+  }
+  state.lastKeyFingerprint = fingerprint;
+}
+
+export function markNoted(
   state: JevState,
   agentId: string,
   note: JevNote,
@@ -111,10 +119,27 @@ export function rememberNote(
     return false;
   }
   noted.add(key);
+  return true;
+}
+
+export function rememberNote(
+  state: JevState,
+  agentId: string,
+  note: JevNote,
+): boolean {
+  if (!markNoted(state, agentId, note)) {
+    return false;
+  }
   const notes = state.notes.get(agentId) ?? [];
   state.notes.set(agentId, notes);
   notes.push(note);
   return true;
+}
+
+export function forgetAgent(state: JevState, agentId: string): void {
+  state.turns.delete(agentId);
+  state.noted.delete(agentId);
+  state.notes.delete(agentId);
 }
 
 export function takeNotes(state: JevState, agentId: string): JevNote[] {
@@ -129,6 +154,7 @@ export function clearSession(state: JevState): void {
   state.halted = undefined;
   state.transientFailures = 0;
   state.rateLimitedThisTurn = false;
+  state.lastKeyFingerprint = undefined;
   state.calls = 0;
   state.turns.clear();
   state.noted.clear();

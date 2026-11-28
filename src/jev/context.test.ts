@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   companionTestPaths,
   createRelatedSource,
+  isSensitivePath,
   modulePath,
   references,
   type FsEntryLike,
@@ -475,4 +476,56 @@ test('nine resolvable imports report partial context', async () => {
   });
   assert.equal(collected.files.length, 8);
   assert.equal(collected.partial, true);
+});
+
+test('sensitive and hidden imports are never collected', async () => {
+  const files = {
+    'src/app.ts': 'import { a } from \'./secret\';\nimport { b } from \'./.env\';\nimport { c } from \'./safe\';\n',
+    'src/secret.ts': 'export const a = 1;\n',
+    'src/.env.ts': 'export const b = 2;\n',
+    'src/safe.ts': 'export const c = 3;\n',
+  };
+  const collected = await collector(files).collect({
+    cwd: '/repo',
+    path: 'src/app.ts',
+    body: files['src/app.ts'],
+  });
+  assert.deepEqual(collected.files.map((file) => file.path), ['src/safe.ts']);
+  assert.equal(isSensitivePath('src/credentials.ts'), true);
+  assert.equal(isSensitivePath('.hidden/app.ts'), true);
+  assert.equal(isSensitivePath('src/app.ts'), false);
+});
+
+test('an oversized import is skipped and marks context partial', async () => {
+  const files = {
+    'src/app.ts': 'import { huge } from \'./huge\';\n',
+    'src/huge.ts': `export const huge = '${'x'.repeat(200)}';\n`,
+  };
+  const source = createRelatedSource({
+    fs: virtualFileSystem(files),
+    settings: { maxFiles: 4, scanForConsumers: false },
+    maxCandidateBytes: 50,
+  });
+  const collected = await source.collect({
+    cwd: '/repo',
+    path: 'src/app.ts',
+    body: files['src/app.ts'],
+  });
+  assert.deepEqual(collected.files, []);
+  assert.equal(collected.partial, true);
+});
+
+test('an aborted signal stops related source collection', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  const collected = await collector({
+    'src/app.ts': 'import { x } from \'./util\';\n',
+    'src/util.ts': 'export const x = 1;\n',
+  }).collect({
+    cwd: '/repo',
+    path: 'src/app.ts',
+    body: 'import { x } from \'./util\';\n',
+    signal: controller.signal,
+  });
+  assert.deepEqual(collected, { files: [], partial: true });
 });

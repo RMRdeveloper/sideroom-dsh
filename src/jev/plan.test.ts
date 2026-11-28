@@ -24,6 +24,13 @@ test('the mentioned paths are capped', () => {
     (_, index) => `touch \`src/file${String(index)}.ts\``,
   ).join('\n');
   assert.equal(filePathsIn(plan).length, 4);
+  assert.equal(filePathsIn(plan, 6).length, 6);
+  assert.deepEqual(filePathsIn(plan, 0), []);
+});
+
+test('sensitive and hidden paths mentioned in a plan are excluded', () => {
+  const plan = 'Read `src/secret.ts`, `.hidden/app.ts`, and `src/safe.ts`.';
+  assert.deepEqual(filePathsIn(plan), ['src/safe.ts']);
 });
 
 test('a plan without evidence asks only the local rules', () => {

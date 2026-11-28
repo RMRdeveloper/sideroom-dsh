@@ -5,13 +5,16 @@ import {
   beginTurn,
   clearSession,
   createJevState,
+  forgetAgent,
   JEV_STATUS,
   JEV_TRANSIENT_FAILURE_LIMIT,
+  markNoted,
   registerFailure,
   registerSuccess,
   rememberNote,
   shouldCall,
   statusOf,
+  syncKeyFingerprint,
   takeNotes,
 } from '@/jev/state.js';
 
@@ -141,4 +144,33 @@ test('the status literals are stable', () => {
   const transient = createJevState();
   registerFailure(transient, 'transient');
   assert.equal(statusOf(transient), 'unavailable');
+});
+
+test('markNoted deduplicates without enqueueing into end-of-turn notes', () => {
+  const state = createJevState();
+  beginTurn(state, AGENT, 1);
+  assert.equal(markNoted(state, AGENT, note('plan', 'plan-verification', 0.9)), true);
+  assert.equal(markNoted(state, AGENT, note('plan', 'plan-verification', 0.9)), false);
+  assert.deepEqual(takeNotes(state, AGENT), []);
+});
+
+test('a new key fingerprint rearms an auth halt while the same key stays halted', () => {
+  const state = createJevState();
+  syncKeyFingerprint(state, 'hash-old');
+  registerFailure(state, 'auth');
+  assert.equal(shouldCall(state), false);
+  syncKeyFingerprint(state, 'hash-old');
+  assert.equal(shouldCall(state), false);
+  syncKeyFingerprint(state, 'hash-new');
+  assert.equal(shouldCall(state), true);
+  assert.equal(statusOf(state), JEV_STATUS.ready);
+});
+
+test('forgetAgent drops per-agent turns, notes and dedupe state', () => {
+  const state = createJevState();
+  beginTurn(state, AGENT, 1);
+  rememberNote(state, AGENT, note('src/app.ts', 'fail-fast', 0.9));
+  forgetAgent(state, AGENT);
+  assert.equal(state.turns.has(AGENT), false);
+  assert.deepEqual(takeNotes(state, AGENT), []);
 });

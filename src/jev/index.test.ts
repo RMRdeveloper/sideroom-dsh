@@ -966,4 +966,103 @@ test('a failed check with a completion claim becomes a note', async () => {
     },
   ]);
   assert.equal(probe.requests.length, 1);
+  assert.deepEqual(jev.notesFor(AGENT), []);
+});
+
+test('plan and questionnaire notes do not leak into end-of-turn code notes', async () => {
+  const probe = transportReturning(QUESTIONNAIRE_ANSWER);
+  const jev = createJev(optionsWith({ probe }));
+  jev.beginTurn(AGENT, 1);
+  const notes = await jev.reviewQuestionnaire({
+    agentId: AGENT,
+    questions: QUESTIONNAIRE_QUESTIONS,
+  });
+  assert.equal(notes.length, 1);
+  assert.deepEqual(jev.notesFor(AGENT), []);
+});
+
+test('related files that exceed the budget are omitted while keeping the changed file', async () => {
+  const probe = transportReturning(
+    envelope({
+      'would-reject': { noul: 0.95 },
+      'fail-fast': { noul: 0.9 },
+    }),
+  );
+  const jev = createJev({
+    settings: settings(),
+    resolveKey: () => Promise.resolve({ key: 'secret', origin: 'environment' }),
+    readText: () => Promise.resolve('export const total = 1;\n'),
+    related: () =>
+      Promise.resolve({
+        files: [
+          { path: 'src/small.ts', body: 'export const a = 1;\n', relation: 'imported' },
+          { path: 'src/huge.ts', body: 'x'.repeat(35_000), relation: 'imported' },
+        ],
+        partial: false,
+      }),
+    transport: probe.transport,
+  });
+  jev.beginTurn(AGENT, 1);
+  observeMutation(jev, [{ path: APP, added: ['export const total = 1;'] }]);
+  await completeCall(jev);
+  await jev.drain(50);
+  assert.equal(probe.requests.length, 1);
+  const sent = probe.requests[0].state as {
+    context: { files: Array<{ path: string }>; partial: boolean };
+  };
+  assert.deepEqual(sent.context.files.map((file) => file.path), ['src/small.ts']);
+  assert.equal(sent.context.partial, true);
+});
+
+test('updating the resolved key rearms an auth halt', async () => {
+  let currentKey = 'bad-key';
+  let calls = 0;
+  const jev = createJev({
+    settings: settings(),
+    resolveKey: () => Promise.resolve({ key: currentKey, origin: 'credentials' }),
+    readText: () => Promise.resolve('export const total = 1;\n'),
+    related: () => Promise.resolve({ files: [], partial: false }),
+    transport: (request) => {
+      calls += 1;
+      if (request.apiKey === 'bad-key') {
+        return Promise.resolve({ status: 401, text: 'unauthorized' });
+      }
+      return Promise.resolve({
+        status: 200,
+        text: envelope({ 'would-reject': { noul: 0.95 }, 'fail-fast': { noul: 0.9 } }),
+      });
+    },
+  });
+  jev.beginTurn(AGENT, 1);
+  observeMutation(jev, [{ path: APP, added: ['x'] }], 'call-1');
+  await completeCall(jev, 'call-1');
+  await jev.drain(50);
+  assert.equal((await jev.report()).status, 'auth');
+  observeMutation(jev, [{ path: APP, added: ['y'] }], 'call-2');
+  await completeCall(jev, 'call-2');
+  await jev.drain(50);
+  assert.equal(calls, 1);
+
+  currentKey = 'good-key';
+  assert.equal((await jev.report()).status, 'ready');
+  observeMutation(jev, [{ path: APP, added: ['z'] }], 'call-3');
+  await completeCall(jev, 'call-3');
+  await jev.drain(50);
+  assert.equal(calls, 2);
+  assert.equal(jev.notesFor(AGENT).length, 1);
+});
+
+test('a sensitive changed file is never sent to Jev', async () => {
+  const probe = transportReturning(envelope({ 'would-reject': { noul: 0.95 } }));
+  const jev = createJev(
+    optionsWith({
+      probe,
+      files: { 'src/secrets.ts': 'export const token = "x";\n' },
+    }),
+  );
+  jev.beginTurn(AGENT, 1);
+  observeMutation(jev, [{ path: 'src/secrets.ts', added: ['export const token = "x";'] }]);
+  await completeCall(jev);
+  await jev.drain(50);
+  assert.equal(probe.requests.length, 0);
 });

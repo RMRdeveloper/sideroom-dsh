@@ -1,3 +1,4 @@
+import { isSensitivePath } from '@/jev/context.js';
 import {
   formatAdvisoryNotes,
   type JevNote,
@@ -13,7 +14,7 @@ import {
 
 const MAX_PLAN_FILES = 4;
 const PLAN_PATH_PATTERN
-  = /\b((?:[\w.-]+\/)+[\w.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|php))\b/gu;
+  = /(?<![\w./-])((?:[\w.-]+\/)+[\w.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|php))\b/gu;
 const EVIDENCE_RULES: ReadonlySet<string> = new Set([
   'plan-duplicates-existing',
   'plan-abstraction-justified',
@@ -52,15 +53,21 @@ export function buildPlanRequestBody({
   return { model, state, questions };
 }
 
-export function filePathsIn(plan: string): string[] {
+export function filePathsIn(
+  plan: string,
+  maxFiles: number = MAX_PLAN_FILES,
+): string[] {
   const paths = new Set<string>();
+  if (maxFiles <= 0) {
+    return [];
+  }
   for (const match of plan.matchAll(PLAN_PATH_PATTERN)) {
     const candidate = match[1];
-    if (candidate === undefined) {
+    if (candidate === undefined || isSensitivePath(candidate)) {
       continue;
     }
     paths.add(candidate);
-    if (paths.size >= MAX_PLAN_FILES) {
+    if (paths.size >= maxFiles) {
       break;
     }
   }

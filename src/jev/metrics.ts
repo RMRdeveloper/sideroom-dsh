@@ -15,15 +15,19 @@ export interface JevMetricsSnapshot {
 }
 
 interface PendingNote {
+  agentId: string;
   path: string;
   ruleId: string;
   turn: number;
 }
 
+const DEFAULT_AGENT = '';
+
 export interface JevMetrics {
-  delivered(notes: readonly JevNote[], turn: number): void;
-  mutation(path: string, turn: number): void;
-  settle(turn: number): void;
+  delivered(notes: readonly JevNote[], turn: number, agentId?: string): void;
+  mutation(path: string, turn: number, agentId?: string): void;
+  settle(turn: number, agentId?: string): void;
+  forgetAgent(agentId: string): void;
   muted(
     minSamples?: number,
     floor?: number,
@@ -36,17 +40,25 @@ export function createJevMetrics(): JevMetrics {
   const accepted = new Map<string, number>();
   let pending: PendingNote[] = [];
 
-  function delivered(notes: readonly JevNote[], turn: number): void {
+  function delivered(
+    notes: readonly JevNote[],
+    turn: number,
+    agentId: string = DEFAULT_AGENT,
+  ): void {
     for (const note of notes) {
       emitted.set(note.ruleId, (emitted.get(note.ruleId) ?? 0) + 1);
-      pending.push({ path: note.path, ruleId: note.ruleId, turn });
+      pending.push({ agentId, path: note.path, ruleId: note.ruleId, turn });
     }
   }
 
-  function mutation(path: string, turn: number): void {
+  function mutation(
+    path: string,
+    turn: number,
+    agentId: string = DEFAULT_AGENT,
+  ): void {
     const kept: PendingNote[] = [];
     for (const entry of pending) {
-      if (entry.path === path && turn > entry.turn) {
+      if (entry.agentId === agentId && entry.path === path && turn > entry.turn) {
         accepted.set(entry.ruleId, (accepted.get(entry.ruleId) ?? 0) + 1);
         continue;
       }
@@ -55,10 +67,16 @@ export function createJevMetrics(): JevMetrics {
     pending = kept;
   }
 
-  function settle(turn: number): void {
+  function settle(turn: number, agentId: string = DEFAULT_AGENT): void {
     pending = pending.filter(
-      (entry) => entry.turn >= turn - ACCEPTANCE_WINDOW_TURNS,
+      (entry) =>
+        entry.agentId !== agentId
+        || entry.turn >= turn - ACCEPTANCE_WINDOW_TURNS,
     );
+  }
+
+  function forgetAgent(agentId: string): void {
+    pending = pending.filter((entry) => entry.agentId !== agentId);
   }
 
   function muted(
@@ -91,5 +109,5 @@ export function createJevMetrics(): JevMetrics {
     return { rules };
   }
 
-  return { delivered, mutation, settle, muted, snapshot };
+  return { delivered, mutation, settle, forgetAgent, muted, snapshot };
 }
