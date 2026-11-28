@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import {
   commandMatches,
@@ -11,7 +11,9 @@ import {
 async function fixture(files: Record<string, string>): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), 'sideroom-detect-'));
   for (const [name, content] of Object.entries(files)) {
-    await writeFile(join(directory, name), content);
+    const filePath = join(directory, name);
+    await mkdir(dirname(filePath), { recursive: true });
+    await writeFile(filePath, content);
   }
   return directory;
 }
@@ -217,4 +219,55 @@ test('command matching collapses only horizontal whitespace', () => {
   assert.equal(commandMatches('pnpm check\npnpm test', 'pnpm check'), false);
   assert.equal(commandMatches('', ''), true);
   assert.equal(commandMatches('', 'pnpm check'), false);
+  assert.equal(commandMatches('npm test', 'npm run test'), true);
+  assert.equal(commandMatches('pnpm run check', 'pnpm check'), true);
+  assert.equal(commandMatches('yarn run check', 'yarn check'), true);
+});
+
+test('a monorepo package inherits its parent lockfile manager', async () => {
+  await withFixture(
+    {
+      'pnpm-lock.yaml': '',
+      'packages/api/package.json': PACKAGE('{"check":"tsc"}'),
+    },
+    async (directory) => {
+      assert.deepEqual(
+        await detectCheckCommand(join(directory, 'packages/api')),
+        { command: 'pnpm check', source: 'package.json' },
+      );
+    },
+  );
+});
+
+test('composer, maven and gradle projects select their test commands', async () => {
+  await withFixture(
+    { 'composer.json': JSON.stringify({ scripts: { test: 'phpunit' } }) },
+    async (directory) => {
+      assert.deepEqual(await detectCheckCommand(directory), {
+        command: 'composer test',
+        source: 'composer.json',
+      });
+    },
+  );
+  await withFixture({ 'pom.xml': '<project/>' }, async (directory) => {
+    assert.deepEqual(await detectCheckCommand(directory), {
+      command: 'mvn test',
+      source: 'pom.xml',
+    });
+  });
+  await withFixture(
+    { 'build.gradle': '', 'gradlew': '' },
+    async (directory) => {
+      assert.deepEqual(await detectCheckCommand(directory), {
+        command: './gradlew test',
+        source: 'gradle',
+      });
+    },
+  );
+  await withFixture({ 'build.gradle.kts': '' }, async (directory) => {
+    assert.deepEqual(await detectCheckCommand(directory), {
+      command: 'gradle test',
+      source: 'gradle',
+    });
+  });
 });

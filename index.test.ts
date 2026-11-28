@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { Context } from '@deepseek-ai/cordis';
-import { apply, inject, name } from '@/index.js';
+import { apply, Config, inject, name } from '@/index.js';
 
 type Listener = (...args: unknown[]) => unknown;
 
@@ -303,9 +303,10 @@ const JEV_ANSWER = JSON.stringify({
   },
 });
 
-test('the bundle exports its name and injected services', () => {
+test('the bundle exports its name, schema and injected services', () => {
   assert.equal(name, 'sideroom-dsh');
   assert.deepEqual(inject, ['tools', 'systemPrompt']);
+  assert.equal(Config['~standard'].version, 1);
 });
 
 test('an unknown section is reported as a warning', async () => {
@@ -1320,4 +1321,129 @@ test('a command name collision leaves the plugin loaded', async () => {
   } finally {
     warnings.restore();
   }
+});
+
+test('disposing an agent clears its armed review and loaded guides', async () => {
+  const harness = createHarness();
+  await apply(harness.context, {});
+  await armReview(harness);
+  listenerFor(harness, 'agent/disposed')({ agent: { id: AGENT_ID } });
+
+  const steer = captureSteer();
+  await listenerFor(harness, 'agent/turn-stopping')({
+    agent: steer.agent,
+    turn: 1,
+    signal: new AbortController().signal,
+  });
+  assert.equal(steer.messages.length, 0);
+
+  const denial = (await listenerFor(harness, 'tools/pre-execute')(
+    WRITE_EXEC,
+    () => undefined,
+  )) as { kind: string; info?: { code: string } };
+  assert.equal(denial.kind, 'deny');
+  assert.equal(denial.info?.code, 'SIDEROOM_GUIDELINES_REQUIRED');
+});
+
+test('an aborted pre-execute returns cancel without invoking next', async () => {
+  const harness = createHarness();
+  await apply(harness.context, {});
+  const controller = new AbortController();
+  controller.abort();
+  let calledNext = false;
+  const decision = await listenerFor(harness, 'tools/pre-execute')(
+    { ...WRITE_EXEC, signal: controller.signal },
+    () => {
+      calledNext = true;
+      return { kind: 'allow' };
+    },
+  );
+  assert.deepEqual(decision, { kind: 'cancel' });
+  assert.equal(calledNext, false);
+});
+
+test('post-execute preserves additionalContexts when appending notes', async () => {
+  const harness = createHarness();
+  await apply(harness.context, {});
+  const preStep = listenerFor(harness, 'agent/pre-step');
+  const preExecute = listenerFor(harness, 'tools/pre-execute');
+  const postExecute = listenerFor(harness, 'tools/post-execute');
+  const located = { ...NOTE_EXEC, callId: 'ctx-1' };
+  const extra = [{ id: 'm-1', role: 'user', content: [] }];
+
+  preStep({ agent: { id: AGENT_ID }, turn: 1 }, () => undefined);
+  await guidelinesTool(harness).execute({ path: APP_PATH }, located);
+  await preExecute(located, () => undefined);
+  const augmented = (await postExecute(
+    located,
+    { isError: false, content: [] },
+    () => Promise.resolve({ kind: 'accept', additionalContexts: extra }),
+  )) as { kind: string; additionalContexts?: unknown };
+  assert.equal(augmented.kind, 'accept');
+  assert.deepEqual(augmented.additionalContexts, extra);
+});
+
+test('Cordis logger receives warnings when provided on context', async () => {
+  const logged: string[] = [];
+  const harness = createHarness();
+  const contextWithLogger = Object.assign(
+    Object.create(null) as Record<string, unknown>,
+    harness.context,
+    {
+      logger: (loggerName: string) => ({
+        warn: (message: string) => {
+          logged.push(`${loggerName}:${message}`);
+        },
+      }),
+    },
+  ) as unknown as Context;
+  await apply(contextWithLogger, { unknownSection: true });
+  assert.equal(logged.length, 1);
+  assert.match(logged[0], /^sideroom-dsh:sideroom-dsh: config\.unknownSection/);
+});
+
+test('the contract prompt section hides when the step toolSet exposes no mutation tools', async () => {
+  const registered: Array<{
+    name: string;
+    text: string | ((context: unknown) => string);
+    interpolate?: boolean;
+  }> = [];
+  const harness = createHarness();
+  const visible = new Set<string>();
+  const contextWithLookup = Object.assign(
+    Object.create(null) as Record<string, unknown>,
+    harness.context,
+    {
+      tools: {
+        register: (definition: unknown) => {
+          harness.tools.set(
+            (definition as { name: string }).name,
+            definition as RegisteredTool,
+          );
+          return () => undefined;
+        },
+        get: (toolName: string) => (visible.has(toolName) ? {} : undefined),
+      },
+      systemPrompt: {
+        section: (section: {
+          name: string;
+          text: string | ((context: unknown) => string);
+          interpolate?: boolean;
+        }) => {
+          registered.push(section);
+          return () => undefined;
+        },
+      },
+    },
+  ) as unknown as Context;
+
+  await apply(contextWithLookup, {});
+  const contract = registered.find((section) => section.name === 'sideroom.contract');
+  assert.ok(contract !== undefined);
+  assert.equal(contract.interpolate, false);
+  assert.equal(typeof contract.text, 'function');
+  const resolveText = contract.text as (context: unknown) => string;
+  assert.equal(resolveText({ toolSet: {} }), '');
+  visible.add('write');
+  assert.match(resolveText({ toolSet: {} }), /Sideroom quality gate/);
 });

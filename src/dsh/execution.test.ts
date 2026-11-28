@@ -4,6 +4,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { ToolExecution } from '@deepseek-ai/dsh-tools';
 import {
   mutationInspectionOf,
+  readFileText,
   tryReadPreviousText,
   tryWorkingDirectory,
   workingDirectoryOf,
@@ -73,7 +74,11 @@ test('workingDirectoryOf falls back to the process directory', () => {
 
 test('reading a previous file without a filesystem reports absent', async () => {
   assert.deepEqual(
-    await tryReadPreviousText(contextWith({}), execWith(), 'src/app.ts'),
+    await tryReadPreviousText({
+      ctx: contextWith({}),
+      exec: execWith(),
+      filePath: 'src/app.ts',
+    }),
     { kind: 'absent' },
   );
 });
@@ -92,7 +97,11 @@ test('reading a previous file returns its text', async () => {
     workingDirectory: { get: () => '/work' },
   });
   assert.deepEqual(
-    await tryReadPreviousText(context, execWith(), 'src/app.ts'),
+    await tryReadPreviousText({
+      ctx: context,
+      exec: execWith(),
+      filePath: 'src/app.ts',
+    }),
     { kind: 'text', text: 'old\n' },
   );
   assert.deepEqual(calls, [
@@ -110,7 +119,11 @@ test('a missing or non-file target reports absent', async () => {
     },
   });
   assert.deepEqual(
-    await tryReadPreviousText(context, execWith(), 'src/app.ts'),
+    await tryReadPreviousText({
+      ctx: context,
+      exec: execWith(),
+      filePath: 'src/app.ts',
+    }),
     { kind: 'absent' },
   );
 
@@ -122,7 +135,11 @@ test('a missing or non-file target reports absent', async () => {
     },
   });
   assert.deepEqual(
-    await tryReadPreviousText(directoryContext, execWith(), 'src/app.ts'),
+    await tryReadPreviousText({
+      ctx: directoryContext,
+      exec: execWith(),
+      filePath: 'src/app.ts',
+    }),
     { kind: 'absent' },
   );
 });
@@ -137,7 +154,11 @@ test('a missing path during the read reports absent', async () => {
     },
   });
   assert.deepEqual(
-    await tryReadPreviousText(context, execWith(), 'src/app.ts'),
+    await tryReadPreviousText({
+      ctx: context,
+      exec: execWith(),
+      filePath: 'src/app.ts',
+    }),
     { kind: 'absent' },
   );
 });
@@ -152,7 +173,11 @@ test('another filesystem error still reports absent', async () => {
     },
   });
   assert.deepEqual(
-    await tryReadPreviousText(context, execWith(), 'src/app.ts'),
+    await tryReadPreviousText({
+      ctx: context,
+      exec: execWith(),
+      filePath: 'src/app.ts',
+    }),
     { kind: 'absent' },
   );
 
@@ -164,8 +189,41 @@ test('another filesystem error still reports absent', async () => {
     },
   });
   assert.deepEqual(
-    await tryReadPreviousText(otherContext, execWith(), 'src/app.ts'),
+    await tryReadPreviousText({
+      ctx: otherContext,
+      exec: execWith(),
+      filePath: 'src/app.ts',
+    }),
     { kind: 'absent' },
+  );
+});
+
+test('readFileText returns undefined when aborted or missing', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  const context = contextWith({
+    fs: {
+      resolve: () => Promise.resolve({ targetKey: 'target' }),
+      stat: () => Promise.resolve({ type: 'file' }),
+      readText: () => Promise.resolve('body'),
+    },
+  });
+  assert.equal(
+    await readFileText({
+      ctx: context,
+      cwd: '/work',
+      filePath: 'src/app.ts',
+      signal: controller.signal,
+    }),
+    undefined,
+  );
+  assert.equal(
+    await readFileText({
+      ctx: context,
+      cwd: '/work',
+      filePath: 'src/app.ts',
+    }),
+    'body',
   );
 });
 

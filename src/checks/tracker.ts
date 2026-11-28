@@ -19,6 +19,7 @@ export interface ShellStart {
   callId: string;
   cwd: string;
   commandLine: string;
+  signal?: AbortSignal;
 }
 
 export interface ShellObservation {
@@ -28,14 +29,21 @@ export interface ShellObservation {
   succeeded: boolean;
 }
 
+export interface CheckRefreshInput {
+  agentId: string;
+  cwd: string;
+  signal?: AbortSignal;
+}
+
 export interface CheckTracker {
   beginTurn(agentId: string, turn: number): void;
   startShell(start: ShellStart): Promise<void>;
   observeMutation(agentId: string, cwd: string): void;
   observeShell(observation: ShellObservation): void;
-  refresh(agentId: string, cwd: string): Promise<void>;
+  refresh(input: CheckRefreshInput): Promise<void>;
   statusOf(agentId: string, cwd: string): CheckStatus;
   outcomeOf(agentId: string, cwd: string): CheckOutcome;
+  forgetAgent(agentId: string): void;
 }
 
 interface DirectoryCheck {
@@ -99,9 +107,17 @@ export function createCheckTracker(): CheckTracker {
     callId,
     cwd,
     commandLine,
+    signal,
   }: ShellStart): Promise<void> {
+    if (isAborted(signal)) {
+      return;
+    }
     const detected = await commandFor(cwd);
-    if (detected === null || !commandMatches(commandLine, detected.command)) {
+    if (
+      isAborted(signal)
+      || detected === null
+      || !commandMatches(commandLine, detected.command)
+    ) {
       return;
     }
     const state = directoryFor(agentId, cwd);
@@ -114,7 +130,7 @@ export function createCheckTracker(): CheckTracker {
     state.green = false;
     state.outcome = undefined;
     state.version += 1;
-    commands.clear();
+    commands.delete(cwd);
   }
 
   function observeShell({
@@ -139,13 +155,20 @@ export function createCheckTracker(): CheckTracker {
     state.outcome = succeeded ? 'passed' : 'failed';
   }
 
-  async function refresh(agentId: string, cwd: string): Promise<void> {
+  async function refresh({
+    agentId,
+    cwd,
+    signal,
+  }: CheckRefreshInput): Promise<void> {
+    if (isAborted(signal)) {
+      return;
+    }
     const state = directoryFor(agentId, cwd);
     if (state.command !== null) {
       return;
     }
     const detected = await commandFor(cwd);
-    if (detected === null) {
+    if (isAborted(signal) || detected === null) {
       return;
     }
     state.command = detected.command;
@@ -167,6 +190,16 @@ export function createCheckTracker(): CheckTracker {
     return { command: state.command, status: state.outcome ?? 'unknown' };
   }
 
+  function forgetAgent(agentId: string): void {
+    directories.delete(agentId);
+    turns.delete(agentId);
+    for (const [callId, record] of started) {
+      if (record.agentId === agentId) {
+        started.delete(callId);
+      }
+    }
+  }
+
   return {
     beginTurn,
     startShell,
@@ -175,5 +208,10 @@ export function createCheckTracker(): CheckTracker {
     refresh,
     statusOf,
     outcomeOf,
+    forgetAgent,
   };
+}
+
+function isAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
 }

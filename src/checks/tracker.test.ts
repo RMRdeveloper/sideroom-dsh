@@ -20,7 +20,7 @@ test('detects the check command from the manifest and lockfile', async () => {
   try {
     const tracker = createCheckTracker();
     tracker.beginTurn('agent-1', 1);
-    await tracker.refresh('agent-1', directory);
+    await tracker.refresh({ agentId: 'agent-1', cwd: directory });
     assert.deepEqual(tracker.statusOf('agent-1', directory), {
       command: 'pnpm check',
       green: false,
@@ -271,7 +271,7 @@ test('a directory without a known check command reports none', async () => {
   try {
     const tracker = createCheckTracker();
     tracker.beginTurn('agent-1', 1);
-    await tracker.refresh('agent-1', directory);
+    await tracker.refresh({ agentId: 'agent-1', cwd: directory });
     assert.deepEqual(tracker.statusOf('agent-1', directory), {
       command: null,
       green: false,
@@ -485,6 +485,61 @@ test('the observed outcome distinguishes passed, failed and unknown', async () =
     assert.deepEqual(tracker.outcomeOf('agent', directory), {
       command: 'pnpm check',
       status: 'passed',
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('forgetAgent clears directory state and pending shell runs for that agent', async () => {
+  const directory = await fixtureDirectory();
+  try {
+    const tracker = createCheckTracker();
+    tracker.beginTurn('agent-1', 1);
+    await tracker.startShell({
+      agentId: 'agent-1',
+      callId: 'call-1',
+      cwd: directory,
+      commandLine: 'pnpm check',
+    });
+    tracker.forgetAgent('agent-1');
+    tracker.observeShell({
+      agentId: 'agent-1',
+      callId: 'call-1',
+      cwd: directory,
+      succeeded: true,
+    });
+    assert.deepEqual(tracker.statusOf('agent-1', directory), {
+      command: null,
+      green: false,
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('an aborted signal skips shell start and refresh', async () => {
+  const directory = await fixtureDirectory();
+  try {
+    const tracker = createCheckTracker();
+    tracker.beginTurn('agent-1', 1);
+    const controller = new AbortController();
+    controller.abort();
+    await tracker.startShell({
+      agentId: 'agent-1',
+      callId: 'call-1',
+      cwd: directory,
+      commandLine: 'pnpm check',
+      signal: controller.signal,
+    });
+    await tracker.refresh({
+      agentId: 'agent-1',
+      cwd: directory,
+      signal: controller.signal,
+    });
+    assert.deepEqual(tracker.statusOf('agent-1', directory), {
+      command: null,
+      green: false,
     });
   } finally {
     await rm(directory, { recursive: true, force: true });

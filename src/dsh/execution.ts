@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { ToolExecution } from '@deepseek-ai/dsh-tools';
+import { DSH_SERVICE } from '@/dsh/services.js';
 import { isMissingPathError } from '@/errors.js';
 import {
   changesOf,
@@ -32,12 +33,25 @@ interface WorkingDirectoryService {
   get(session: unknown): string;
 }
 
+export interface ReadPreviousTextInput {
+  ctx: Context;
+  exec: ToolExecution;
+  filePath: string;
+}
+
+export interface ReadFileTextInput {
+  ctx: Context;
+  cwd: string;
+  filePath: string;
+  signal?: AbortSignal;
+}
+
 export function tryWorkingDirectory(
   ctx: Context,
   exec: ToolExecution,
 ): string | undefined {
   try {
-    const service = ctx.get('workingDirectory') as
+    const service = ctx.get(DSH_SERVICE.workingDirectory) as
       | WorkingDirectoryService
       | undefined;
     const session = (exec.agent as { session?: unknown } | undefined)?.session;
@@ -55,12 +69,12 @@ export function workingDirectoryOf(ctx: Context, exec: ToolExecution): string {
   return tryWorkingDirectory(ctx, exec) ?? process.cwd();
 }
 
-export async function tryReadPreviousText(
-  ctx: Context,
-  exec: ToolExecution,
-  filePath: string,
-): Promise<PreviousContent> {
-  const service = ctx.get('fs') as FsService | undefined;
+export async function tryReadPreviousText({
+  ctx,
+  exec,
+  filePath,
+}: ReadPreviousTextInput): Promise<PreviousContent> {
+  const service = ctx.get(DSH_SERVICE.fs) as FsService | undefined;
   if (service === undefined) {
     return { kind: 'absent' };
   }
@@ -82,22 +96,23 @@ export async function tryReadPreviousText(
   }
 }
 
-export async function readFileText(
-  ctx: Context,
-  cwd: string,
-  filePath: string,
-): Promise<string | undefined> {
-  const service = ctx.get('fs') as FsService | undefined;
-  if (service === undefined) {
+export async function readFileText({
+  ctx,
+  cwd,
+  filePath,
+  signal,
+}: ReadFileTextInput): Promise<string | undefined> {
+  const service = ctx.get(DSH_SERVICE.fs) as FsService | undefined;
+  if (service === undefined || signal?.aborted === true) {
     return undefined;
   }
   try {
-    const target = await service.resolve(filePath, { cwd });
-    const entry = await service.stat(target);
+    const target = await service.resolve(filePath, { cwd, signal });
+    const entry = await service.stat(target, signal);
     if (entry?.type !== 'file') {
       return undefined;
     }
-    return await service.readText(target);
+    return await service.readText(target, signal);
   } catch (error) {
     if (!isMissingPathError(error)) {
       reportError(error);
@@ -116,7 +131,7 @@ export async function mutationInspectionOf(
   const changes = await changesOf({
     toolName: exec.name,
     arguments: exec.arguments,
-    readPrevious: (filePath) => tryReadPreviousText(ctx, exec, filePath),
+    readPrevious: (filePath) => tryReadPreviousText({ ctx, exec, filePath }),
   });
   if (changes === null || changes.length === 0) {
     return null;
