@@ -1,7 +1,7 @@
 import { StateDot } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { ReactElement } from 'react';
-import type { StatusRow } from '../model/report';
-import { PILL_TONE_STATE } from './dot-state';
+import { PILL_TONE_STATE } from '@/client/components/dot-state';
+import type { StatusRow } from '@/client/model/report';
 
 export function StatusRows({
   rows,

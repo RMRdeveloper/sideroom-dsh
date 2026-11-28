@@ -1,5 +1,5 @@
-import { en } from './en';
-import { es } from './es';
+import { en } from '@/client/locale/en';
+import { es } from '@/client/locale/es';
 
 export const DICTIONARIES = { en, es };
 

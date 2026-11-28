@@ -1,6 +1,6 @@
 import type { StateDotState } from '@deepseek-ai/dsh-client-ui-primitives';
-import type { KeyTone } from '../model/key-view';
-import type { PillTone } from '../model/report';
+import type { KeyTone } from '@/client/model/key-view';
+import type { PillTone } from '@/client/model/report';
 
 export const PILL_TONE_STATE: Record<PillTone, StateDotState> = {
   business: 'ongoing',

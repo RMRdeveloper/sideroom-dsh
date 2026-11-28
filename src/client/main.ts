@@ -1,1 +1,1 @@
-export { apply, inject } from './plugin';
+export { apply, inject } from '@/client/plugin';

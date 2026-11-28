@@ -1,6 +1,6 @@
-import { STORE_PHASE } from '../constants';
-import type { JevStatusState, TranslateFn } from '../types';
-import { parseReport, reportRowsOf, type StatusRow } from './report';
+import { STORE_PHASE } from '@/client/constants';
+import { parseReport, reportRowsOf, type StatusRow } from '@/client/model/report';
+import type { JevStatusState, TranslateFn } from '@/client/types';
 
 export type StatusView
   = | { kind: 'report'; rows: StatusRow[]; hint?: string }

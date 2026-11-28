@@ -1,10 +1,16 @@
 import { Button, StateDot } from '@deepseek-ai/dsh-client-ui-primitives';
 import {
   useCallback,
+  useEffect,
+  useRef,
   useState,
   type ChangeEvent,
+  type FormEvent,
   type ReactElement,
 } from 'react';
+import { KEY_TONE_STATE } from '@/client/components/dot-state';
+import { KeyInput } from '@/client/components/key-input';
+import { RemoveConfirmation } from '@/client/components/remove-confirmation';
 import {
   keyEditable,
   keyLabel,
@@ -12,16 +18,14 @@ import {
   keyMaskedText,
   keySourceText,
   keyTone,
-} from '../model/key-view';
-import type { JevSnapshot, JevStore, TranslateFn } from '../types';
-import { KEY_TONE_STATE } from './dot-state';
-import { KeyInput } from './key-input';
-import { RemoveConfirmation } from './remove-confirmation';
+} from '@/client/model/key-view';
+import type { JevSnapshot, JevStore, TranslateFn } from '@/client/types';
 
 const BUSY = { save: 'save', remove: 'remove' } as const;
 type KeyBusy = (typeof BUSY)[keyof typeof BUSY];
 
 export interface CredentialSectionProps {
+  open: boolean;
   t: TranslateFn;
   snapshot: JevSnapshot;
   jev: JevStore;
@@ -29,6 +33,7 @@ export interface CredentialSectionProps {
 }
 
 export function CredentialSection({
+  open,
   t,
   snapshot,
   jev,
@@ -40,6 +45,25 @@ export function CredentialSection({
   const [failure, setFailure] = useState<string | undefined>(undefined);
   const [notice, setNotice] = useState<string | undefined>(undefined);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (open) {
+      return;
+    }
+    setDraft('');
+    setRevealed(false);
+    setFailure(undefined);
+    setNotice(undefined);
+    setConfirmingRemove(false);
+  }, [open]);
 
   const editable = keyEditable(snapshot);
   const locked = keyLockedByEnvironment(snapshot);
@@ -56,6 +80,9 @@ export function CredentialSection({
     setNotice(undefined);
     jev.saveKey(draft.trim())
       .then((message) => {
+        if (!mountedRef.current) {
+          return;
+        }
         setBusy(undefined);
         if (message === undefined) {
           setDraft('');
@@ -70,10 +97,18 @@ export function CredentialSection({
         }));
       })
       .catch((error: unknown) => {
+        if (!mountedRef.current) {
+          return;
+        }
         setBusy(undefined);
         setFailure(errorMessageOf(error));
       });
   }, [draft, editable, hasDraft, jev, onSaved, saving, t]);
+
+  const submit = useCallback((event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault();
+    save();
+  }, [save]);
 
   const remove = useCallback((): void => {
     if (saving) {
@@ -84,6 +119,9 @@ export function CredentialSection({
     setNotice(undefined);
     jev.removeKey()
       .then((message) => {
+        if (!mountedRef.current) {
+          return;
+        }
         setBusy(undefined);
         setConfirmingRemove(false);
         if (message === undefined) {
@@ -97,6 +135,9 @@ export function CredentialSection({
         }));
       })
       .catch((error: unknown) => {
+        if (!mountedRef.current) {
+          return;
+        }
         setBusy(undefined);
         setConfirmingRemove(false);
         setFailure(errorMessageOf(error));
@@ -141,41 +182,46 @@ export function CredentialSection({
         : <code className="sideroom-jev__masked">{masked}</code>}
       {editable
         ? (
-            <KeyInput
-              t={t}
-              value={draft}
-              revealed={revealed}
-              onChange={changeDraft}
-              onToggleReveal={toggleReveal}
-            />
-          )
-        : null}
-      {editable && confirmingRemove
-        ? (
-            <RemoveConfirmation
-              t={t}
-              saving={saving}
-              removing={busy === BUSY.remove}
-              onConfirm={remove}
-              onCancel={cancelRemove}
-            />
-          )
-        : null}
-      {editable && !confirmingRemove
-        ? (
-            <div className="sideroom-jev__actions">
-              <Button size="sm" variant="primary" disabled={saving || !hasDraft} onClick={save}>
-                {busy === BUSY.save ? t('key.saving') : t('key.save')}
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={saving || snapshot.key?.configured !== true}
-                onClick={requestRemove}
-              >
-                {t('key.remove')}
-              </Button>
-            </div>
+            <form className="sideroom-jev__form" onSubmit={submit}>
+              <KeyInput
+                t={t}
+                value={draft}
+                revealed={revealed}
+                onChange={changeDraft}
+                onToggleReveal={toggleReveal}
+              />
+              {confirmingRemove
+                ? (
+                    <RemoveConfirmation
+                      t={t}
+                      saving={saving}
+                      removing={busy === BUSY.remove}
+                      onConfirm={remove}
+                      onCancel={cancelRemove}
+                    />
+                  )
+                : (
+                    <div className="sideroom-jev__actions">
+                      <Button
+                        type="submit"
+                        size="sm"
+                        variant="primary"
+                        disabled={saving || !hasDraft}
+                      >
+                        {busy === BUSY.save ? t('key.saving') : t('key.save')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={saving || snapshot.key?.configured !== true}
+                        onClick={requestRemove}
+                      >
+                        {t('key.remove')}
+                      </Button>
+                    </div>
+                  )}
+            </form>
           )
         : null}
       {failure === undefined

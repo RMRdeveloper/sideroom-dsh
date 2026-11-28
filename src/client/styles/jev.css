@@ -146,6 +146,12 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+.sideroom-jev__form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
 .sideroom-jev__field {
   display: flex;
   align-items: center;

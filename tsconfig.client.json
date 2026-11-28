@@ -8,6 +8,15 @@
     ],
     "module": "ESNext",
     "moduleResolution": "Bundler",
+    "baseUrl": ".",
+    "paths": {
+      "@/client/*": [
+        "src/client/*"
+      ],
+      "@/shared/*": [
+        "src/shared/*"
+      ]
+    },
     "jsx": "react-jsx",
     "strict": true,
     "noImplicitOverride": true,
@@ -19,6 +28,10 @@
   "include": [
     "src/client/**/*.ts",
     "src/client/**/*.tsx",
-    "src/client/**/*.d.ts"
+    "src/client/**/*.d.ts",
+    "src/shared/**/*.ts"
+  ],
+  "exclude": [
+    "src/shared/**/*.test.ts"
   ]
 }

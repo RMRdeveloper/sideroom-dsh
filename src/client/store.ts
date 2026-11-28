@@ -1,4 +1,4 @@
-import { DEFAULT_KEY_ENV, KEY_ENV_LINE, STATUS_COMMAND, STORE_PHASE } from './constants';
+import { DEFAULT_KEY_ENV, KEY_ENV_LINE, STATUS_COMMAND, STORE_PHASE } from '@/client/constants';
 import type {
   CommandOutcome,
   CommandPort,
@@ -7,7 +7,7 @@ import type {
   JevStatusState,
   JevStore,
   RemoteAnswer,
-} from './types';
+} from '@/client/types';
 
 const EMPTY_STATUS: JevStatusState = Object.freeze({ phase: STORE_PHASE.idle });
 
@@ -24,6 +24,8 @@ export function createJevStore({
     status: EMPTY_STATUS,
   };
   const listeners = new Set<() => void>();
+  let keyRequestId = 0;
+  let statusRequestId = 0;
 
   function getSnapshot(): JevSnapshot {
     return snapshot;
@@ -44,7 +46,13 @@ export function createJevStore({
   }
 
   async function readKey(): Promise<void> {
-    const response = await credentials.describe([snapshot.keyEnv]);
+    const requestedKeyEnv = snapshot.keyEnv;
+    keyRequestId += 1;
+    const requestId = keyRequestId;
+    const response = await credentials.describe([requestedKeyEnv]);
+    if (requestId !== keyRequestId || requestedKeyEnv !== snapshot.keyEnv) {
+      return;
+    }
     if (!response.ok) {
       publish({ phase: STORE_PHASE.failed, error: response.error.message });
       return;
@@ -52,15 +60,22 @@ export function createJevStore({
     publish({
       phase: STORE_PHASE.ready,
       error: undefined,
-      key: response.value[snapshot.keyEnv],
+      key: response.value[requestedKeyEnv],
     });
   }
 
   async function refresh(): Promise<void> {
+    const requestedKeyEnv = snapshot.keyEnv;
+    const previousId = keyRequestId;
     try {
       await readKey();
     } catch (error) {
-      publish({ phase: STORE_PHASE.failed, error: messageOf(error) });
+      if (
+        keyRequestId === previousId + 1
+        && requestedKeyEnv === snapshot.keyEnv
+      ) {
+        publish({ phase: STORE_PHASE.failed, error: messageOf(error) });
+      }
     }
   }
 
@@ -88,13 +103,22 @@ export function createJevStore({
   }
 
   async function loadStatus(sessionId: string | undefined): Promise<void> {
+    statusRequestId += 1;
+    const requestId = statusRequestId;
     if (sessionId === undefined) {
       publish({ status: statusFailure({ sessionId, error: undefined }) });
       return;
     }
-    publish({ status: statusLoading({ sessionId, text: snapshot.status.text }) });
+    const previousText
+      = snapshot.status.sessionId === sessionId
+        ? snapshot.status.text
+        : undefined;
+    publish({ status: statusLoading({ sessionId, text: previousText }) });
     try {
       const response = await commands.execute(sessionId, STATUS_COMMAND);
+      if (requestId !== statusRequestId) {
+        return;
+      }
       if (!response.ok) {
         publish({
           status: statusFailure({ sessionId, error: response.error.message }),
@@ -116,6 +140,9 @@ export function createJevStore({
         await refresh();
       }
     } catch (error) {
+      if (requestId !== statusRequestId) {
+        return;
+      }
       publish({
         status: statusFailure({ sessionId, error: messageOf(error) }),
       });

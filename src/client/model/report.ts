@@ -1,4 +1,11 @@
-import type { TranslateFn } from '../types';
+import {
+  JEV_KEY_SOURCE,
+  JEV_NO_MUTED_RULES,
+  JEV_REPORT_FIELD,
+  JEV_REPORT_FIELD_ORDER,
+  JEV_REPORT_STATUS,
+} from '@/shared/jev-contract';
+import type { TranslateFn } from '@/client/types';
 
 export type PillTone = 'business' | 'error' | 'neutral' | 'success';
 
@@ -28,51 +35,35 @@ export interface StatusRow {
   marked: boolean;
 }
 
-const REPORT_FIELD_ORDER = [
-  'enabled',
-  'keyEnv',
-  'key',
-  'model',
-  'status',
-  'calls',
-  'cutoff',
-  'gate',
-  'muted',
-];
-
-const REPORT_STATUS_FIELD = 'status';
-const REPORT_HINT_FIELD = 'hint';
-const NO_MUTED_RULES = 'none';
+const REPORT_FIELD_ORDER = JEV_REPORT_FIELD_ORDER;
+const REPORT_STATUS_FIELD = JEV_REPORT_FIELD.status;
+const REPORT_HINT_FIELD = JEV_REPORT_FIELD.hint;
+const NO_MUTED_RULES = JEV_NO_MUTED_RULES;
 const REPORT_FIELD_LINE = /^([a-z][a-zA-Z0-9]*):[ \t]*(.*)$/u;
-const MONO_FIELDS: ReadonlySet<string> = new Set(['keyEnv', 'model']);
+const MONO_FIELDS: ReadonlySet<string> = new Set([
+  JEV_REPORT_FIELD.keyEnv,
+  JEV_REPORT_FIELD.model,
+]);
 const REPORT_ENABLED_TRUE = 'true';
 
-const REPORT_STATUS_VALUES = {
-  ready: 'ready',
-  noKey: 'noKey',
-  off: 'off',
-  quota: 'quota',
-  auth: 'auth',
-  rateLimited: 'rateLimited',
-  unavailable: 'unavailable',
-} as const;
+const REPORT_STATUS_VALUES = JEV_REPORT_STATUS;
 
 const REPORT_LABELS: Record<string, string> = {
-  enabled: 'status.fields.enabled',
-  keyEnv: 'status.fields.keyEnv',
-  key: 'status.fields.key',
-  model: 'status.fields.model',
-  status: 'status.fields.status',
-  calls: 'status.fields.calls',
-  cutoff: 'status.fields.cutoff',
-  gate: 'status.fields.gate',
-  muted: 'status.fields.muted',
+  [JEV_REPORT_FIELD.enabled]: 'status.fields.enabled',
+  [JEV_REPORT_FIELD.keyEnv]: 'status.fields.keyEnv',
+  [JEV_REPORT_FIELD.key]: 'status.fields.key',
+  [JEV_REPORT_FIELD.model]: 'status.fields.model',
+  [JEV_REPORT_FIELD.status]: 'status.fields.status',
+  [JEV_REPORT_FIELD.calls]: 'status.fields.calls',
+  [JEV_REPORT_FIELD.cutoff]: 'status.fields.cutoff',
+  [JEV_REPORT_FIELD.gate]: 'status.fields.gate',
+  [JEV_REPORT_FIELD.muted]: 'status.fields.muted',
 };
 
 const REPORT_KEY_SOURCE_LABELS: Record<string, string> = {
-  environment: 'key.source.environment',
-  credentials: 'key.source.stored',
-  missing: 'key.source.missing',
+  [JEV_KEY_SOURCE.environment]: 'key.source.environment',
+  [JEV_KEY_SOURCE.credentials]: 'key.source.stored',
+  [JEV_KEY_SOURCE.missing]: 'key.source.missing',
 };
 
 const REPORT_STATUS_LABELS: Record<string, string> = {

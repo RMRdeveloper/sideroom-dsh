@@ -1,10 +1,10 @@
 import { Pill, StateDot } from '@deepseek-ai/dsh-client-ui-primitives';
 import { useCallback, useState, type ReactElement } from 'react';
-import { CHIP_LABEL } from '../constants';
-import { chipTitle, keyTone } from '../model/key-view';
-import type { JevSnapshot, JevStore, TranslateFn } from '../types';
-import { KEY_TONE_STATE } from './dot-state';
-import { JevDialog } from './jev-dialog';
+import { KEY_TONE_STATE } from '@/client/components/dot-state';
+import { JevDialog } from '@/client/components/jev-dialog';
+import { CHIP_LABEL } from '@/client/constants';
+import { chipTitle, keyTone } from '@/client/model/key-view';
+import type { JevSnapshot, JevStore, TranslateFn } from '@/client/types';
 
 export interface JevChipProps {
   t: TranslateFn;

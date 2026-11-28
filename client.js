@@ -34,19 +34,138 @@ module.exports = __toCommonJS(main_exports);
 var import_dsh_client_ui_primitives7 = require("@deepseek-ai/dsh-client-ui-primitives");
 var import_react3 = require("react");
 
+// src/client/components/dot-state.ts
+var PILL_TONE_STATE = {
+  business: "ongoing",
+  error: "error",
+  neutral: "idle",
+  success: "done"
+};
+var KEY_TONE_STATE = {
+  ok: "done",
+  missing: "warning",
+  failed: "error",
+  loading: "ongoing"
+};
+
+// src/client/components/jev-dialog.tsx
+var import_dsh_client_ui_primitives6 = require("@deepseek-ai/dsh-client-ui-primitives");
+var import_react2 = require("react");
+
+// src/client/components/credential-section.tsx
+var import_dsh_client_ui_primitives3 = require("@deepseek-ai/dsh-client-ui-primitives");
+var import_react = require("react");
+
+// src/client/components/key-input.tsx
+var import_dsh_client_ui_primitives = require("@deepseek-ai/dsh-client-ui-primitives");
+var import_jsx_runtime = require("react/jsx-runtime");
+function KeyInput({
+  t,
+  value,
+  revealed,
+  onChange,
+  onToggleReveal
+}) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "sideroom-jev__field", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      import_dsh_client_ui_primitives.Input,
+      {
+        className: "sideroom-jev__input",
+        type: revealed ? "text" : "password",
+        value,
+        placeholder: t("key.placeholder"),
+        "aria-label": t("key.heading"),
+        autoComplete: "off",
+        spellCheck: false,
+        "data-modal-autofocus": "",
+        onChange
+      }
+    ),
+    value.trim() === "" ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_dsh_client_ui_primitives.Button, { type: "button", size: "sm", variant: "ghost", onClick: onToggleReveal, children: revealed ? t("key.hide") : t("key.show") })
+  ] });
+}
+
+// src/client/components/remove-confirmation.tsx
+var import_dsh_client_ui_primitives2 = require("@deepseek-ai/dsh-client-ui-primitives");
+var import_jsx_runtime2 = require("react/jsx-runtime");
+function RemoveConfirmation({
+  t,
+  saving,
+  removing,
+  onConfirm,
+  onCancel
+}) {
+  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "sideroom-jev__confirm", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { className: "sideroom-jev__note", children: t("key.removeConfirm") }),
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "sideroom-jev__actions", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(import_dsh_client_ui_primitives2.Button, { type: "button", size: "sm", variant: "primary", disabled: saving, onClick: onConfirm, children: removing ? t("key.removing") : t("key.removeConfirmAction") }),
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(import_dsh_client_ui_primitives2.Button, { type: "button", size: "sm", variant: "ghost", disabled: saving, onClick: onCancel, children: t("key.cancel") })
+    ] })
+  ] });
+}
+
+// src/shared/jev-contract.ts
+var DEFAULT_JEV_KEY_ENV = "TYPESAFE_API_KEY";
+var JEV_STATUS_COMMAND = "/jev status";
+var JEV_NO_MUTED_RULES = "none";
+var JEV_KEY_SOURCE = {
+  environment: "environment",
+  credentials: "credentials",
+  missing: "missing"
+};
+var JEV_STATUS = {
+  ready: "ready",
+  noKey: "noKey",
+  quota: "quota",
+  auth: "auth",
+  rateLimited: "rateLimited",
+  unavailable: "unavailable"
+};
+var JEV_OFF_STATUS = "off";
+var JEV_REPORT_STATUS = {
+  ...JEV_STATUS,
+  off: JEV_OFF_STATUS
+};
+var JEV_REPORT_FIELD = {
+  enabled: "enabled",
+  keyEnv: "keyEnv",
+  key: "key",
+  model: "model",
+  status: "status",
+  calls: "calls",
+  cutoff: "cutoff",
+  gate: "gate",
+  muted: "muted",
+  hint: "hint"
+};
+var JEV_REPORT_FIELD_ORDER = [
+  JEV_REPORT_FIELD.enabled,
+  JEV_REPORT_FIELD.keyEnv,
+  JEV_REPORT_FIELD.key,
+  JEV_REPORT_FIELD.model,
+  JEV_REPORT_FIELD.status,
+  JEV_REPORT_FIELD.calls,
+  JEV_REPORT_FIELD.cutoff,
+  JEV_REPORT_FIELD.gate,
+  JEV_REPORT_FIELD.muted
+];
+
 // src/client/constants.ts
 var SLOT_NAME = "conversation.composer.dock";
 var SLOT_ID = "jev";
 var SLOT_ORDER = 30;
 var LOCALE_NAMESPACE = "sideroom-jev";
 var CHIP_LABEL = "Jev";
-var DEFAULT_KEY_ENV = "TYPESAFE_API_KEY";
-var STATUS_COMMAND = "/jev status";
+var DEFAULT_KEY_ENV = DEFAULT_JEV_KEY_ENV;
+var STATUS_COMMAND = JEV_STATUS_COMMAND;
 var CREDENTIAL_UPDATE_EVENT = "credentials/reference-updated";
 var CREDENTIAL_SOURCE_ENVIRONMENT = "env";
 var CREDENTIAL_SOURCE_STORE = "file";
 var STYLE_ATTRIBUTE = "data-sideroom-jev";
-var KEY_ENV_LINE = /^keyEnv:[ \t]*(.+?)[ \t]*$/mu;
+var KEY_ENV_LINE = new RegExp(
+  `^${JEV_REPORT_FIELD.keyEnv}:[ \\t]*(.+?)[ \\t]*$`,
+  "mu"
+);
 var STORE_PHASE = {
   idle: "idle",
   loading: "loading",
@@ -87,7 +206,8 @@ function keyLabel(t, snapshot) {
 }
 function keySourceText(t, snapshot) {
   if (snapshot.phase === STORE_PHASE.failed) {
-    return t("key.unavailable");
+    const reason = snapshot.error?.trim() ?? "";
+    return reason === "" ? t("key.unavailable") : t("key.unavailableDetail", { reason });
   }
   const key = snapshot.key;
   if (key === void 0) {
@@ -123,86 +243,11 @@ function keyEditable(snapshot) {
   return !keyLockedByEnvironment(snapshot);
 }
 
-// src/client/components/dot-state.ts
-var PILL_TONE_STATE = {
-  business: "ongoing",
-  error: "error",
-  neutral: "idle",
-  success: "done"
-};
-var KEY_TONE_STATE = {
-  ok: "done",
-  missing: "warning",
-  failed: "error",
-  loading: "ongoing"
-};
-
-// src/client/components/jev-dialog.tsx
-var import_dsh_client_ui_primitives6 = require("@deepseek-ai/dsh-client-ui-primitives");
-var import_react2 = require("react");
-
-// src/client/run.ts
-function runInBackground(promise) {
-  promise.catch((error) => {
-    console.error("sideroom-dsh: a Jev request failed", error);
-  });
-}
-
-// src/client/components/credential-section.tsx
-var import_dsh_client_ui_primitives3 = require("@deepseek-ai/dsh-client-ui-primitives");
-var import_react = require("react");
-
-// src/client/components/key-input.tsx
-var import_dsh_client_ui_primitives = require("@deepseek-ai/dsh-client-ui-primitives");
-var import_jsx_runtime = require("react/jsx-runtime");
-function KeyInput({
-  t,
-  value,
-  revealed,
-  onChange,
-  onToggleReveal
-}) {
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "sideroom-jev__field", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-      import_dsh_client_ui_primitives.Input,
-      {
-        className: "sideroom-jev__input",
-        type: revealed ? "text" : "password",
-        value,
-        placeholder: t("key.placeholder"),
-        "aria-label": t("key.heading"),
-        autoComplete: "off",
-        spellCheck: false,
-        onChange
-      }
-    ),
-    value.trim() === "" ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_dsh_client_ui_primitives.Button, { size: "sm", variant: "ghost", onClick: onToggleReveal, children: revealed ? t("key.hide") : t("key.show") })
-  ] });
-}
-
-// src/client/components/remove-confirmation.tsx
-var import_dsh_client_ui_primitives2 = require("@deepseek-ai/dsh-client-ui-primitives");
-var import_jsx_runtime2 = require("react/jsx-runtime");
-function RemoveConfirmation({
-  t,
-  saving,
-  removing,
-  onConfirm,
-  onCancel
-}) {
-  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "sideroom-jev__confirm", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { className: "sideroom-jev__note", children: t("key.removeConfirm") }),
-    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "sideroom-jev__actions", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(import_dsh_client_ui_primitives2.Button, { size: "sm", variant: "primary", disabled: saving, onClick: onConfirm, children: removing ? t("key.removing") : t("key.removeConfirmAction") }),
-      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(import_dsh_client_ui_primitives2.Button, { size: "sm", variant: "ghost", disabled: saving, onClick: onCancel, children: t("key.cancel") })
-    ] })
-  ] });
-}
-
 // src/client/components/credential-section.tsx
 var import_jsx_runtime3 = require("react/jsx-runtime");
 var BUSY = { save: "save", remove: "remove" };
 function CredentialSection({
+  open,
   t,
   snapshot,
   jev,
@@ -214,6 +259,23 @@ function CredentialSection({
   const [failure, setFailure] = (0, import_react.useState)(void 0);
   const [notice, setNotice] = (0, import_react.useState)(void 0);
   const [confirmingRemove, setConfirmingRemove] = (0, import_react.useState)(false);
+  const mountedRef = (0, import_react.useRef)(true);
+  (0, import_react.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  (0, import_react.useEffect)(() => {
+    if (open) {
+      return;
+    }
+    setDraft("");
+    setRevealed(false);
+    setFailure(void 0);
+    setNotice(void 0);
+    setConfirmingRemove(false);
+  }, [open]);
   const editable = keyEditable(snapshot);
   const locked = keyLockedByEnvironment(snapshot);
   const readOnly = snapshot.key?.writable === false;
@@ -227,6 +289,9 @@ function CredentialSection({
     setFailure(void 0);
     setNotice(void 0);
     jev.saveKey(draft.trim()).then((message) => {
+      if (!mountedRef.current) {
+        return;
+      }
       setBusy(void 0);
       if (message === void 0) {
         setDraft("");
@@ -240,10 +305,17 @@ function CredentialSection({
         reason: message
       }));
     }).catch((error) => {
+      if (!mountedRef.current) {
+        return;
+      }
       setBusy(void 0);
       setFailure(errorMessageOf(error));
     });
   }, [draft, editable, hasDraft, jev, onSaved, saving, t]);
+  const submit = (0, import_react.useCallback)((event) => {
+    event.preventDefault();
+    save();
+  }, [save]);
   const remove = (0, import_react.useCallback)(() => {
     if (saving) {
       return;
@@ -252,6 +324,9 @@ function CredentialSection({
     setFailure(void 0);
     setNotice(void 0);
     jev.removeKey().then((message) => {
+      if (!mountedRef.current) {
+        return;
+      }
       setBusy(void 0);
       setConfirmingRemove(false);
       if (message === void 0) {
@@ -264,6 +339,9 @@ function CredentialSection({
         reason: message
       }));
     }).catch((error) => {
+      if (!mountedRef.current) {
+        return;
+      }
       setBusy(void 0);
       setConfirmingRemove(false);
       setFailure(errorMessageOf(error));
@@ -295,38 +373,49 @@ function CredentialSection({
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("p", { className: snapshot.phase === "failed" ? "sideroom-jev__error" : "sideroom-jev__source", children: keySourceText(t, snapshot) }),
     masked === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("code", { className: "sideroom-jev__masked", children: masked }),
-    editable ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
-      KeyInput,
-      {
-        t,
-        value: draft,
-        revealed,
-        onChange: changeDraft,
-        onToggleReveal: toggleReveal
-      }
-    ) : null,
-    editable && confirmingRemove ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
-      RemoveConfirmation,
-      {
-        t,
-        saving,
-        removing: busy === BUSY.remove,
-        onConfirm: remove,
-        onCancel: cancelRemove
-      }
-    ) : null,
-    editable && !confirmingRemove ? /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "sideroom-jev__actions", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(import_dsh_client_ui_primitives3.Button, { size: "sm", variant: "primary", disabled: saving || !hasDraft, onClick: save, children: busy === BUSY.save ? t("key.saving") : t("key.save") }),
+    editable ? /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("form", { className: "sideroom-jev__form", onSubmit: submit, children: [
       /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
-        import_dsh_client_ui_primitives3.Button,
+        KeyInput,
         {
-          size: "sm",
-          variant: "outline",
-          disabled: saving || snapshot.key?.configured !== true,
-          onClick: requestRemove,
-          children: t("key.remove")
+          t,
+          value: draft,
+          revealed,
+          onChange: changeDraft,
+          onToggleReveal: toggleReveal
         }
-      )
+      ),
+      confirmingRemove ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
+        RemoveConfirmation,
+        {
+          t,
+          saving,
+          removing: busy === BUSY.remove,
+          onConfirm: remove,
+          onCancel: cancelRemove
+        }
+      ) : /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "sideroom-jev__actions", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
+          import_dsh_client_ui_primitives3.Button,
+          {
+            type: "submit",
+            size: "sm",
+            variant: "primary",
+            disabled: saving || !hasDraft,
+            children: busy === BUSY.save ? t("key.saving") : t("key.save")
+          }
+        ),
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
+          import_dsh_client_ui_primitives3.Button,
+          {
+            type: "button",
+            size: "sm",
+            variant: "outline",
+            disabled: saving || snapshot.key?.configured !== true,
+            onClick: requestRemove,
+            children: t("key.remove")
+          }
+        )
+      ] })
     ] }) : null,
     failure === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("p", { className: "sideroom-jev__error", role: "alert", children: failure }),
     notice === void 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("p", { className: "sideroom-jev__notice", role: "status", children: notice }),
@@ -342,6 +431,27 @@ function errorMessageOf(error) {
 // src/client/components/status-section.tsx
 var import_dsh_client_ui_primitives5 = require("@deepseek-ai/dsh-client-ui-primitives");
 
+// src/client/components/status-rows.tsx
+var import_dsh_client_ui_primitives4 = require("@deepseek-ai/dsh-client-ui-primitives");
+var import_jsx_runtime4 = require("react/jsx-runtime");
+function StatusRows({
+  rows
+}) {
+  return /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("dl", { className: "sideroom-jev__rows", children: rows.map((row) => /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "sideroom-jev__row", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("dt", { className: "sideroom-jev__term", children: row.label }),
+    /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(
+      "dd",
+      {
+        className: row.mono ? "sideroom-jev__value sideroom-jev__mono" : "sideroom-jev__value",
+        children: [
+          row.marked ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(import_dsh_client_ui_primitives4.StateDot, { state: PILL_TONE_STATE[row.tone] }) : null,
+          row.value
+        ]
+      }
+    )
+  ] }, row.name)) });
+}
+
 // src/client/model/report.ts
 var PILL_TONE = {
   business: "business",
@@ -349,47 +459,32 @@ var PILL_TONE = {
   neutral: "neutral",
   success: "success"
 };
-var REPORT_FIELD_ORDER = [
-  "enabled",
-  "keyEnv",
-  "key",
-  "model",
-  "status",
-  "calls",
-  "cutoff",
-  "gate",
-  "muted"
-];
-var REPORT_STATUS_FIELD = "status";
-var REPORT_HINT_FIELD = "hint";
-var NO_MUTED_RULES = "none";
+var REPORT_FIELD_ORDER = JEV_REPORT_FIELD_ORDER;
+var REPORT_STATUS_FIELD = JEV_REPORT_FIELD.status;
+var REPORT_HINT_FIELD = JEV_REPORT_FIELD.hint;
+var NO_MUTED_RULES = JEV_NO_MUTED_RULES;
 var REPORT_FIELD_LINE = /^([a-z][a-zA-Z0-9]*):[ \t]*(.*)$/u;
-var MONO_FIELDS = /* @__PURE__ */ new Set(["keyEnv", "model"]);
+var MONO_FIELDS = /* @__PURE__ */ new Set([
+  JEV_REPORT_FIELD.keyEnv,
+  JEV_REPORT_FIELD.model
+]);
 var REPORT_ENABLED_TRUE = "true";
-var REPORT_STATUS_VALUES = {
-  ready: "ready",
-  noKey: "noKey",
-  off: "off",
-  quota: "quota",
-  auth: "auth",
-  rateLimited: "rateLimited",
-  unavailable: "unavailable"
-};
+var REPORT_STATUS_VALUES = JEV_REPORT_STATUS;
 var REPORT_LABELS = {
-  enabled: "status.fields.enabled",
-  keyEnv: "status.fields.keyEnv",
-  key: "status.fields.key",
-  model: "status.fields.model",
-  status: "status.fields.status",
-  calls: "status.fields.calls",
-  cutoff: "status.fields.cutoff",
-  gate: "status.fields.gate",
-  muted: "status.fields.muted"
+  [JEV_REPORT_FIELD.enabled]: "status.fields.enabled",
+  [JEV_REPORT_FIELD.keyEnv]: "status.fields.keyEnv",
+  [JEV_REPORT_FIELD.key]: "status.fields.key",
+  [JEV_REPORT_FIELD.model]: "status.fields.model",
+  [JEV_REPORT_FIELD.status]: "status.fields.status",
+  [JEV_REPORT_FIELD.calls]: "status.fields.calls",
+  [JEV_REPORT_FIELD.cutoff]: "status.fields.cutoff",
+  [JEV_REPORT_FIELD.gate]: "status.fields.gate",
+  [JEV_REPORT_FIELD.muted]: "status.fields.muted"
 };
 var REPORT_KEY_SOURCE_LABELS = {
-  environment: "key.source.environment",
-  credentials: "key.source.stored",
-  missing: "key.source.missing"
+  [JEV_KEY_SOURCE.environment]: "key.source.environment",
+  [JEV_KEY_SOURCE.credentials]: "key.source.stored",
+  [JEV_KEY_SOURCE.missing]: "key.source.missing"
 };
 var REPORT_STATUS_LABELS = {
   [REPORT_STATUS_VALUES.ready]: "status.state.ready",
@@ -518,27 +613,6 @@ function failedView({
   return { kind: "error", text: t("status.failed"), detail: status.error };
 }
 
-// src/client/components/status-rows.tsx
-var import_dsh_client_ui_primitives4 = require("@deepseek-ai/dsh-client-ui-primitives");
-var import_jsx_runtime4 = require("react/jsx-runtime");
-function StatusRows({
-  rows
-}) {
-  return /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("dl", { className: "sideroom-jev__rows", children: rows.map((row) => /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "sideroom-jev__row", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("dt", { className: "sideroom-jev__term", children: row.label }),
-    /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(
-      "dd",
-      {
-        className: row.mono ? "sideroom-jev__value sideroom-jev__mono" : "sideroom-jev__value",
-        children: [
-          row.marked ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(import_dsh_client_ui_primitives4.StateDot, { state: PILL_TONE_STATE[row.tone] }) : null,
-          row.value
-        ]
-      }
-    )
-  ] }, row.name)) });
-}
-
 // src/client/components/status-section.tsx
 var import_jsx_runtime5 = require("react/jsx-runtime");
 function StatusSection({
@@ -582,6 +656,13 @@ function statusBodyOf(view) {
   return /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("p", { className: "sideroom-jev__note", children: view.text });
 }
 
+// src/client/run.ts
+function runInBackground(promise) {
+  promise.catch((error) => {
+    console.error("sideroom-dsh: a Jev request failed", error);
+  });
+}
+
 // src/client/components/jev-dialog.tsx
 var import_jsx_runtime6 = require("react/jsx-runtime");
 function JevDialog({
@@ -616,7 +697,16 @@ function JevDialog({
       className: "sideroom-jev__dialog",
       footer: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_dsh_client_ui_primitives6.Button, { variant: "outline", onClick: onClose, children: t("dialog.close") }),
       children: /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "sideroom-jev__sections", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(CredentialSection, { t, snapshot, jev, onSaved: refresh }),
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
+          CredentialSection,
+          {
+            open,
+            t,
+            snapshot,
+            jev,
+            onSaved: refresh
+          }
+        ),
         /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
           StatusSection,
           {
@@ -828,6 +918,8 @@ function createJevStore({
     status: EMPTY_STATUS
   };
   const listeners = /* @__PURE__ */ new Set();
+  let keyRequestId = 0;
+  let statusRequestId = 0;
   function getSnapshot() {
     return snapshot;
   }
@@ -844,7 +936,13 @@ function createJevStore({
     }
   }
   async function readKey() {
-    const response = await credentials.describe([snapshot.keyEnv]);
+    const requestedKeyEnv = snapshot.keyEnv;
+    keyRequestId += 1;
+    const requestId = keyRequestId;
+    const response = await credentials.describe([requestedKeyEnv]);
+    if (requestId !== keyRequestId || requestedKeyEnv !== snapshot.keyEnv) {
+      return;
+    }
     if (!response.ok) {
       publish({ phase: STORE_PHASE.failed, error: response.error.message });
       return;
@@ -852,14 +950,18 @@ function createJevStore({
     publish({
       phase: STORE_PHASE.ready,
       error: void 0,
-      key: response.value[snapshot.keyEnv]
+      key: response.value[requestedKeyEnv]
     });
   }
   async function refresh() {
+    const requestedKeyEnv = snapshot.keyEnv;
+    const previousId = keyRequestId;
     try {
       await readKey();
     } catch (error) {
-      publish({ phase: STORE_PHASE.failed, error: messageOf(error) });
+      if (keyRequestId === previousId + 1 && requestedKeyEnv === snapshot.keyEnv) {
+        publish({ phase: STORE_PHASE.failed, error: messageOf(error) });
+      }
     }
   }
   async function runWrite(operation) {
@@ -881,13 +983,19 @@ function createJevStore({
     return runWrite(() => credentials.unset(snapshot.keyEnv));
   }
   async function loadStatus(sessionId) {
+    statusRequestId += 1;
+    const requestId = statusRequestId;
     if (sessionId === void 0) {
       publish({ status: statusFailure({ sessionId, error: void 0 }) });
       return;
     }
-    publish({ status: statusLoading({ sessionId, text: snapshot.status.text }) });
+    const previousText = snapshot.status.sessionId === sessionId ? snapshot.status.text : void 0;
+    publish({ status: statusLoading({ sessionId, text: previousText }) });
     try {
       const response = await commands.execute(sessionId, STATUS_COMMAND);
+      if (requestId !== statusRequestId) {
+        return;
+      }
       if (!response.ok) {
         publish({
           status: statusFailure({ sessionId, error: response.error.message })
@@ -909,6 +1017,9 @@ function createJevStore({
         await refresh();
       }
     } catch (error) {
+      if (requestId !== statusRequestId) {
+        return;
+      }
       publish({
         status: statusFailure({ sessionId, error: messageOf(error) })
       });
@@ -946,7 +1057,7 @@ function messageOf(error) {
 }
 
 // src/client/styles/jev.css
-var jev_default = ".sideroom-jev__chip {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  height: 24px;\n  padding: 0 10px;\n}\n\n.sideroom-jev__dialog {\n  width: min(560px, calc(100vw - 48px));\n}\n\n.sideroom-jev__sections {\n  display: flex;\n  flex-direction: column;\n  gap: 24px;\n}\n\n.sideroom-jev__section {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n}\n\n.sideroom-jev__section-header {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n}\n\n.sideroom-jev__heading {\n  margin: 0;\n  font-size: 13px;\n  font-weight: 500;\n  line-height: 20px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.sideroom-jev__badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.sideroom-jev__source {\n  margin: 0;\n  overflow-wrap: anywhere;\n  font-size: 13px;\n  line-height: 20px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.sideroom-jev__note {\n  margin: 0;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.sideroom-jev__error {\n  margin: 0;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-state-error-primary);\n}\n\n.sideroom-jev__notice {\n  margin: 0;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.sideroom-jev__actions {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.sideroom-jev__confirm {\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  padding: 12px;\n  border-radius: var(--dsw-radius-lg);\n  background: var(--dsw-alias-bg-layer-3);\n}\n\n.sideroom-jev__rows {\n  display: grid;\n  grid-template-columns: minmax(96px, max-content) 1fr;\n  gap: 8px 20px;\n  margin: 0;\n}\n\n.sideroom-jev__row {\n  display: contents;\n}\n\n.sideroom-jev__term {\n  margin: 0;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.sideroom-jev__value {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  margin: 0;\n  overflow-wrap: anywhere;\n  font-size: 13px;\n  line-height: 20px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.sideroom-jev__mono {\n  font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);\n}\n\n.sideroom-jev__raw {\n  margin: 0;\n  padding: 12px;\n  overflow-x: auto;\n  border-radius: var(--dsw-radius-lg);\n  background: var(--dsw-alias-bg-layer-3);\n  font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);\n  font-size: 12px;\n  line-height: 18px;\n  white-space: pre-wrap;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.sideroom-jev__hint {\n  margin: 0;\n  padding: 10px 12px;\n  border-radius: var(--dsw-radius-lg);\n  background: var(--dsw-alias-bg-layer-3);\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.sideroom-jev__field {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.sideroom-jev__input {\n  flex: 1 1 auto;\n}\n\n.sideroom-jev__report {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n}\n\n.sideroom-jev__masked {\n  display: block;\n  overflow-wrap: anywhere;\n  word-break: break-all;\n  font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-secondary);\n}\n";
+var jev_default = ".sideroom-jev__chip {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  height: 24px;\n  padding: 0 10px;\n}\n\n.sideroom-jev__dialog {\n  width: min(560px, calc(100vw - 48px));\n}\n\n.sideroom-jev__sections {\n  display: flex;\n  flex-direction: column;\n  gap: 24px;\n}\n\n.sideroom-jev__section {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n}\n\n.sideroom-jev__section-header {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n}\n\n.sideroom-jev__heading {\n  margin: 0;\n  font-size: 13px;\n  font-weight: 500;\n  line-height: 20px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.sideroom-jev__badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.sideroom-jev__source {\n  margin: 0;\n  overflow-wrap: anywhere;\n  font-size: 13px;\n  line-height: 20px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.sideroom-jev__note {\n  margin: 0;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.sideroom-jev__error {\n  margin: 0;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-state-error-primary);\n}\n\n.sideroom-jev__notice {\n  margin: 0;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.sideroom-jev__actions {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.sideroom-jev__confirm {\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  padding: 12px;\n  border-radius: var(--dsw-radius-lg);\n  background: var(--dsw-alias-bg-layer-3);\n}\n\n.sideroom-jev__rows {\n  display: grid;\n  grid-template-columns: minmax(96px, max-content) 1fr;\n  gap: 8px 20px;\n  margin: 0;\n}\n\n.sideroom-jev__row {\n  display: contents;\n}\n\n.sideroom-jev__term {\n  margin: 0;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.sideroom-jev__value {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  margin: 0;\n  overflow-wrap: anywhere;\n  font-size: 13px;\n  line-height: 20px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.sideroom-jev__mono {\n  font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);\n}\n\n.sideroom-jev__raw {\n  margin: 0;\n  padding: 12px;\n  overflow-x: auto;\n  border-radius: var(--dsw-radius-lg);\n  background: var(--dsw-alias-bg-layer-3);\n  font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);\n  font-size: 12px;\n  line-height: 18px;\n  white-space: pre-wrap;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.sideroom-jev__hint {\n  margin: 0;\n  padding: 10px 12px;\n  border-radius: var(--dsw-radius-lg);\n  background: var(--dsw-alias-bg-layer-3);\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.sideroom-jev__form {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n}\n\n.sideroom-jev__field {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.sideroom-jev__input {\n  flex: 1 1 auto;\n}\n\n.sideroom-jev__report {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n}\n\n.sideroom-jev__masked {\n  display: block;\n  overflow-wrap: anywhere;\n  word-break: break-all;\n  font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-secondary);\n}\n";
 
 // src/client/styles/install.ts
 function installStyles() {

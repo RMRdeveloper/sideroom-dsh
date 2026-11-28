@@ -1,4 +1,4 @@
-import type { StorePhase } from './constants';
+import type { StorePhase } from '@/client/constants';
 
 export type TranslateFn = (key: string, params?: Record<string, string>) => string;
 

@@ -2,8 +2,8 @@ import {
   CREDENTIAL_SOURCE_ENVIRONMENT,
   CREDENTIAL_SOURCE_STORE,
   STORE_PHASE,
-} from '../constants';
-import type { JevSnapshot, TranslateFn } from '../types';
+} from '@/client/constants';
+import type { JevSnapshot, TranslateFn } from '@/client/types';
 
 export type KeyTone = 'ok' | 'missing' | 'failed' | 'loading';
 
@@ -46,7 +46,10 @@ export function keyLabel(t: TranslateFn, snapshot: JevSnapshot): string {
 
 export function keySourceText(t: TranslateFn, snapshot: JevSnapshot): string {
   if (snapshot.phase === STORE_PHASE.failed) {
-    return t('key.unavailable');
+    const reason = snapshot.error?.trim() ?? '';
+    return reason === ''
+      ? t('key.unavailable')
+      : t('key.unavailableDetail', { reason });
   }
   const key = snapshot.key;
   if (key === undefined) {

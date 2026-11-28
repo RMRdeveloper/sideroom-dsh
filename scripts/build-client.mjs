@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const ENTRY = join(ROOT, 'src', 'client', 'main.ts');
+const TSCONFIG = join(ROOT, 'tsconfig.client.json');
 const OUTPUT = join(ROOT, 'client.js');
 const EXTERNAL_MODULES = [
   'react',
@@ -16,6 +17,7 @@ const manifest = JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8'));
 
 const bundle = await build({
   entryPoints: [ENTRY],
+  tsconfig: TSCONFIG,
   bundle: true,
   write: false,
   format: 'cjs',

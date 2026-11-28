@@ -1,9 +1,9 @@
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { ReactElement } from 'react';
-import { STORE_PHASE } from '../constants';
-import { statusViewOf, type StatusView } from '../model/status-view';
-import type { JevStatusState, TranslateFn } from '../types';
-import { StatusRows } from './status-rows';
+import { StatusRows } from '@/client/components/status-rows';
+import { STORE_PHASE } from '@/client/constants';
+import { statusViewOf, type StatusView } from '@/client/model/status-view';
+import type { JevStatusState, TranslateFn } from '@/client/types';
 
 export interface StatusSectionProps {
   t: TranslateFn;

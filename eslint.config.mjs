@@ -60,6 +60,17 @@ export default defineConfig(
       '@typescript-eslint/prefer-optional-chain': 'error',
       'eqeqeq': ['error', 'always', { null: 'ignore' }],
       'no-duplicate-imports': 'error',
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['./*', '../*'],
+              message: 'Use the @/* path alias instead of relative imports.',
+            },
+          ],
+        },
+      ],
       '@typescript-eslint/no-unused-vars': [
         'error',
         {

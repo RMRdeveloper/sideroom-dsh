@@ -1,5 +1,5 @@
-import { STYLE_ATTRIBUTE } from '../constants';
-import styles from './jev.css';
+import { STYLE_ATTRIBUTE } from '@/client/constants';
+import styles from '@/client/styles/jev.css';
 
 export function installStyles(): () => void {
   const head = document.head;

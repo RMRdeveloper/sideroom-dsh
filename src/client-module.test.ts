@@ -750,3 +750,67 @@ test('a session without a conversation explains where the status comes from', as
   const text = textOf(dialogNodes(harness, undefined));
   assert.match(text, /Send a message, then refresh/u);
 });
+
+test('a failed credential read surfaces the store error detail in the dialog', async () => {
+  const harness = harnessOf({
+    describe: () =>
+      Promise.resolve({ ok: false, error: { message: 'keyring locked' } }),
+  });
+  await harness.store.refresh();
+  const text = textOf(dialogNodes(harness));
+  assert.match(text, /The key state could not be read: keyring locked/u);
+});
+
+test('the key input renders inside a form with modal autofocus', async () => {
+  const harness = harnessOf({
+    describe: () =>
+      Promise.resolve({
+        ok: true,
+        value: {
+          [DEFAULT_REF]: { configured: false, writable: true },
+        },
+      } satisfies RemoteAnswer),
+  });
+  await harness.store.refresh();
+  const nodes = dialogNodes(harness);
+  assert.equal(nodes.filter((node) => node.type === 'form').length, 1);
+  const [input] = nodesOf(nodes, 'Input');
+  assert.equal(input?.props['data-modal-autofocus'], '');
+});
+
+test('stale status responses from an earlier session do not overwrite newer state', async () => {
+  let resolveFirst: ((value: RemoteAnswer) => void) | undefined;
+  const firstPending = new Promise<RemoteAnswer>((resolve) => {
+    resolveFirst = resolve;
+  });
+  let callIndex = 0;
+  const harness = harnessOf({
+    execute: () => {
+      callIndex += 1;
+      if (callIndex === 1) {
+        return firstPending;
+      }
+      return Promise.resolve({
+        ok: true,
+        value: {
+          commandId: 'c-2',
+          result: { kind: 'success', text: STATUS_REPORT.replace('calls: 2', 'calls: 9') },
+        },
+      } satisfies RemoteAnswer);
+    },
+  });
+  const firstLoad = harness.store.loadStatus('session-old');
+  const secondLoad = harness.store.loadStatus('session-new');
+  await secondLoad;
+  resolveFirst?.({
+    ok: true,
+    value: {
+      commandId: 'c-1',
+      result: { kind: 'success', text: STATUS_REPORT },
+    },
+  });
+  await firstLoad;
+  const snapshot = harness.store.getSnapshot();
+  assert.equal(snapshot.status.sessionId, 'session-new');
+  assert.match(snapshot.status.text ?? '', /calls: 9/);
+});

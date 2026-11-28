@@ -1,23 +1,23 @@
 import type { ComponentType } from 'react';
-import { JevChip, type JevChipProps } from './components/jev-chip';
+import { JevChip, type JevChipProps } from '@/client/components/jev-chip';
 import {
   CREDENTIAL_UPDATE_EVENT,
   LOCALE_NAMESPACE,
   SLOT_ID,
   SLOT_NAME,
   SLOT_ORDER,
-} from './constants';
-import { DICTIONARIES } from './locale';
-import { runInBackground } from './run';
-import { createJevStore } from './store';
-import { installStyles } from './styles/install';
+} from '@/client/constants';
+import { DICTIONARIES } from '@/client/locale';
+import { runInBackground } from '@/client/run';
+import { createJevStore } from '@/client/store';
+import { installStyles } from '@/client/styles/install';
 import type {
   CommandOutcome,
   CommandPort,
   CredentialPort,
   JevStore,
   RemoteAnswer,
-} from './types';
+} from '@/client/types';
 
 export const inject = [
   'slots',

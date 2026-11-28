@@ -1,6 +1,6 @@
 import { Button, Input } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { ChangeEvent, ReactElement } from 'react';
-import type { TranslateFn } from '../types';
+import type { TranslateFn } from '@/client/types';
 
 export interface KeyInputProps {
   t: TranslateFn;
@@ -27,12 +27,13 @@ export function KeyInput({
         aria-label={t('key.heading')}
         autoComplete="off"
         spellCheck={false}
+        data-modal-autofocus=""
         onChange={onChange}
       />
       {value.trim() === ''
         ? null
         : (
-            <Button size="sm" variant="ghost" onClick={onToggleReveal}>
+            <Button type="button" size="sm" variant="ghost" onClick={onToggleReveal}>
               {revealed ? t('key.hide') : t('key.show')}
             </Button>
           )}

@@ -1,10 +1,10 @@
 import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives';
 import { useCallback, useEffect, type ReactElement } from 'react';
-import { STORE_PHASE } from '../constants';
-import { runInBackground } from '../run';
-import type { JevSnapshot, JevStore, TranslateFn } from '../types';
-import { CredentialSection } from './credential-section';
-import { StatusSection } from './status-section';
+import { CredentialSection } from '@/client/components/credential-section';
+import { StatusSection } from '@/client/components/status-section';
+import { STORE_PHASE } from '@/client/constants';
+import { runInBackground } from '@/client/run';
+import type { JevSnapshot, JevStore, TranslateFn } from '@/client/types';
 
 export interface JevDialogProps {
   open: boolean;
@@ -49,7 +49,13 @@ export function JevDialog({
       footer={<Button variant="outline" onClick={onClose}>{t('dialog.close')}</Button>}
     >
       <div className="sideroom-jev__sections">
-        <CredentialSection t={t} snapshot={snapshot} jev={jev} onSaved={refresh} />
+        <CredentialSection
+          open={open}
+          t={t}
+          snapshot={snapshot}
+          jev={jev}
+          onSaved={refresh}
+        />
         <StatusSection
           t={t}
           sessionId={sessionId}
