@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.6.0
+
+### Minor Changes
+
+- 9153331: Expand the packaged skills, harden the turn/review/rules runtime, and improve Jev reliability and privacy:
+  
+  - Add three packaged skills (`sideroom-debug`, `sideroom-review`, `sideroom-test-design`), compact the seven language guides, add skill filtering via `skills.include` and `skills.exclude`, honor monorepo frontmatter invocation flags and abort signals, and validate packaged skills with `npm run check:skills`.
+  - Add bounded review re-arming (`review.maxPasses`, `review.skipWhenVerified`, `review.subagents`), guidelines TTL and project-local guideline extensions (`.dsh/sideroom/guidelines.md` and `.dsh/sideroom/languages/<guide>.md`), multi-cwd tracking, and improved foreground check detection with equivalents and failure tracking.
+  - Upgrade mechanical rule inspection with positional diffing for added lines, unified code masking, per-agent pending notes, and `additionalContexts` support for `value`-bearing tool results.
+  - Introduce a shared Jev contract across host and web client, harden Jev privacy/budgets/auth recovery and turn coalescing, and refine the Jev web UI dialog.
+
+### Patch Changes
+
+- 9153331: Surface invalid project manifests instead of silently treating them as absent:
+  
+  - an unparseable `composer.json` is reported instead of silently making the project look like it has no PHP check;
+  - an unparseable `tsconfig.json` warns once per directory, and Jev's related-source lookup keeps working without path aliases.
+
 ## 0.5.3
 
 ### Patch Changes
