@@ -48,11 +48,18 @@ export function evaluate(input: EvaluateInput): Evaluation {
 
   updateBreakers(input);
 
+  const blockingOutcome = new Map<RuleId, 'block' | 'degraded'>();
+
   for (const finding of input.findings) {
-    const counter = input.breaker(input.agentId, finding.rule);
     if (blocking.has(finding.rule)) {
-      counter.blocks += 1;
-      if (counter.blocks > input.config.degradeAfter) {
+      let decision = blockingOutcome.get(finding.rule);
+      if (decision === undefined) {
+        const counter = input.breaker(input.agentId, finding.rule);
+        counter.blocks += 1;
+        decision = counter.blocks > input.config.degradeAfter ? 'degraded' : 'block';
+        blockingOutcome.set(finding.rule, decision);
+      }
+      if (decision === 'degraded') {
         notes.push({ ...finding, degraded: true });
         continue;
       }

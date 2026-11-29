@@ -17,7 +17,7 @@ import {
   type JevNoulQuestion,
 } from '@/jev/questions.js';
 
-const RECOMMENDED_MARKER = '(Recommended)';
+const RECOMMENDED_MARKER = /\((?:recommended|recomendado)\)/i;
 
 export interface QuestionnaireBodyInput {
   questions: readonly JevQuestionnaireQuestion[];
@@ -136,7 +136,7 @@ function readOptions(value: unknown): JevQuestionnaireOption[] {
         && record.description.trim() !== ''
           ? record.description.trim()
           : undefined,
-      recommended: options.length === 0 && label.includes(RECOMMENDED_MARKER),
+      recommended: options.length === 0 && RECOMMENDED_MARKER.test(label),
     });
   }
   return options;
@@ -179,14 +179,14 @@ export function completedItems(
 ): string[] {
   const completedBefore = new Set(
     previous
-      .filter((item) => item.status === 'completed')
-      .map((item) => item.content),
+      .filter((todo) => todo.status === 'completed')
+      .map((todo) => todo.content),
   );
   return next
     .filter(
-      (item) => item.status === 'completed' && !completedBefore.has(item.content),
+      (todo) => todo.status === 'completed' && !completedBefore.has(todo.content),
     )
-    .map((item) => item.content);
+    .map((todo) => todo.content);
 }
 
 export interface TodoBodyInput {

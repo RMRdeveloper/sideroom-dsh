@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { promptSections } from '@/prompt.js';
+import {
+  CONTRACT_SECTION_ORDER,
+  EXPLAIN_SECTION_ORDER,
+  promptSections,
+} from '@/prompt.js';
 
 const CONTRACT = `## Sideroom quality gate
 
@@ -24,10 +28,12 @@ test('both prompt sections are registered in order', () => {
   assert.deepEqual(
     sections.map((section) => [section.name, section.order]),
     [
-      ['sideroom.contract', 900],
-      ['sideroom.explain', 901],
+      ['sideroom.contract', CONTRACT_SECTION_ORDER],
+      ['sideroom.explain', EXPLAIN_SECTION_ORDER],
     ],
   );
+  assert.equal(CONTRACT_SECTION_ORDER, 9500);
+  assert.equal(EXPLAIN_SECTION_ORDER, 9501);
   assert.equal(sections[0].text, CONTRACT);
   assert.equal(sections[1].text, EXPLAIN);
   assert.equal(sections[0].interpolate, false);

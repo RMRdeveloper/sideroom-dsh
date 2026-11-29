@@ -155,17 +155,27 @@ test('a clean check resets the block counter after resetAfter', () => {
   assert.equal(again.blocks.length, 1);
 });
 
-test('multiple blocking findings share the rule counter', () => {
+test('multiple blocking findings in one call count as a single attempt', () => {
   const counters = new Map<string, Counter>();
   const breaker = breakerFrom(counters);
   const config = { ...MIXED, degradeAfter: 1 };
-  const outcome = evaluate({
+  const first = evaluate({
     findings: [...violation(), ...violation()],
     config,
     breaker,
     agentId: 'a',
   });
-  assert.equal(outcome.blocks.length, 1);
-  assert.equal(outcome.notes.length, 1);
-  assert.equal(outcome.notes[0].degraded, true);
+  assert.equal(first.blocks.length, 2);
+  assert.equal(first.notes.length, 0);
+
+  const second = evaluate({
+    findings: [...violation(), ...violation()],
+    config,
+    breaker,
+    agentId: 'a',
+  });
+  assert.equal(second.blocks.length, 0);
+  assert.equal(second.notes.length, 2);
+  assert.equal(second.notes[0].degraded, true);
+  assert.equal(second.notes[1].degraded, true);
 });

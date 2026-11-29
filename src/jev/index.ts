@@ -122,7 +122,7 @@ export interface Jev {
     input: QuestionnaireReviewInput,
   ): Promise<JevNote[]>;
   reviewTodos(input: TodoReviewInput): Promise<JevNote[]>;
-  drain(timeoutMs: number): Promise<void>;
+  drain(timeoutMs: number, signal?: AbortSignal): Promise<void>;
   notesFor(agentId: string): JevNote[];
   recordDelivered(agentId: string, notes: readonly JevNote[]): void;
   forgetAgent(agentId: string): void;
@@ -210,52 +210,45 @@ export function createJev({
       return;
     }
     for (const change of observation.changes) {
-      metrics.mutation(
-        change.path,
-        state.turns.get(completion.agentId) ?? UNKNOWN_TURN,
-        completion.agentId,
-      );
-      const body = await bodyFor(change, completion.cwd);
-      if (body === undefined) {
+      metrics.mutation({
+        path: change.path,
+        turn: state.turns.get(completion.agentId) ?? UNKNOWN_TURN,
+        agentId: completion.agentId,
+      });
+      if (!isEligibleChange(change)) {
         continue;
       }
-      const evidence = await evidenceFor({
-        cwd: completion.cwd,
-        path: change.path,
-        body,
-      });
       const mergedAdded = mergeTurnAdded({
         agentId: observation.agentId,
         path: change.path,
         added: change.added,
       });
-      const request = fitCodeRequest({
-        path: change.path,
-        body,
-        kind: observation.toolName,
-        addedLines: mergedAdded,
-        relatedFiles: evidence.files,
-        partial: evidence.partial,
-        model: settings.model,
-      });
-      if (request === undefined) {
-        continue;
-      }
       clearNotesForPath(state, observation.agentId, change.path);
       const jobKey = `${observation.agentId}\u0000${change.path}`;
       queue.enqueue({
         key: jobKey,
         dependencies: [jobKey],
         run: (signal) =>
-          runReview({
+          runChangeReview({
             signal,
             apiKey: apiKey.key,
             agentId: observation.agentId,
+            cwd: completion.cwd,
+            toolName: observation.toolName,
             path: change.path,
-            request,
+            addedLines: mergedAdded,
           }),
       });
     }
+  }
+
+  function isEligibleChange(change: MutationChange): boolean {
+    return (
+      change.path !== ''
+      && change.added.length > 0
+      && isReviewablePath(change.path)
+      && !isSensitivePath(change.path)
+    );
   }
 
   async function evidenceFor(input: RelatedSourceInput): Promise<RelatedSourceResult> {
@@ -267,26 +260,67 @@ export function createJev({
     }
   }
 
-  async function bodyFor(
-    change: MutationChange,
-    cwd: string,
-  ): Promise<string | undefined> {
-    if (
-      change.path === ''
-      || !isReviewablePath(change.path)
-      || isSensitivePath(change.path)
-    ) {
-      return undefined;
-    }
-    if (change.added.length === 0) {
+  async function readBody({
+    path,
+    cwd,
+    signal,
+  }: {
+    path: string;
+    cwd: string;
+    signal: AbortSignal;
+  }): Promise<string | undefined> {
+    if (signal.aborted) {
       return undefined;
     }
     try {
-      return await readText({ path: change.path, cwd });
+      return await readText({ path, cwd, signal });
     } catch (error) {
       reportError(error);
       return undefined;
     }
+  }
+
+  async function runChangeReview({
+    signal,
+    apiKey,
+    agentId,
+    cwd,
+    toolName,
+    path,
+    addedLines,
+  }: {
+    signal: AbortSignal;
+    apiKey: string;
+    agentId: string;
+    cwd: string;
+    toolName: string;
+    path: string;
+    addedLines: readonly string[];
+  }): Promise<void> {
+    if (!shouldCall(state) || signal.aborted) {
+      return;
+    }
+    const body = await readBody({ path, cwd, signal });
+    if (body === undefined || signal.aborted) {
+      return;
+    }
+    const evidence = await evidenceFor({ cwd, path, body, signal });
+    if (signal.aborted) {
+      return;
+    }
+    const request = fitCodeRequest({
+      path,
+      body,
+      kind: toolName,
+      addedLines,
+      relatedFiles: evidence.files,
+      partial: evidence.partial,
+      model: settings.model,
+    });
+    if (request === undefined) {
+      return;
+    }
+    await runReview({ signal, apiKey, agentId, path, request });
   }
 
   async function runReview({
@@ -467,21 +501,29 @@ export function createJev({
     return files;
   }
 
-  async function drain(timeoutMs: number): Promise<void> {
-    if (!settings.enabled) {
+  async function drain(timeoutMs: number, signal?: AbortSignal): Promise<void> {
+    if (!settings.enabled || isAborted(signal)) {
       return;
     }
     let timer: NodeJS.Timeout | undefined;
-    const expiration = new Promise<void>((resolve) => {
+    let onAbort: (() => void) | undefined;
+    const stop = new Promise<void>((resolve) => {
       timer = setTimeout(resolve, timeoutMs);
+      if (signal !== undefined) {
+        onAbort = resolve;
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
     });
     try {
-      await Promise.race([queue.drain(), expiration]);
+      await Promise.race([queue.drain(), stop]);
     } catch (error) {
       reportError(error);
     } finally {
       if (timer !== undefined) {
         clearTimeout(timer);
+      }
+      if (signal !== undefined && onAbort !== undefined) {
+        signal.removeEventListener('abort', onAbort);
       }
     }
   }
@@ -501,7 +543,11 @@ export function createJev({
     agentId: string,
     notes: readonly JevNote[],
   ): void {
-    metrics.delivered(notes, state.turns.get(agentId) ?? UNKNOWN_TURN, agentId);
+    metrics.delivered({
+      notes,
+      turn: state.turns.get(agentId) ?? UNKNOWN_TURN,
+      agentId,
+    });
   }
 
   function forgetAgent(agentId: string): void {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { reviewMessage, reviewText } from '@/review.js';
+import { notesMessage, reviewMessage, reviewText } from '@/review.js';
 
 const BASE = `Sideroom review — before calling this done:
 
@@ -83,4 +83,52 @@ test('the review lists changed files, degraded rules, and multi-directory checks
   assert.match(text, /- `\/packages\/api`: `pnpm test` \(green\)/);
   assert.match(text, /- `\/packages\/web`: `pnpm check` \(not yet green\)/);
   assert.doesNotMatch(text, /\/packages\/docs/);
+});
+
+test('the review reports failed checks and unresolved mechanical notes explicitly', () => {
+  const singleFailed = reviewText(
+    { command: 'pnpm check', green: false, status: 'failed' },
+    undefined,
+    {
+      openNotes: [
+        { target: 'src/b.ts', rules: ['debug-artifacts', 'debug-artifacts'] },
+        { target: 'src/a.ts', rules: ['commented-code'] },
+      ],
+    },
+  );
+  assert.match(
+    singleFailed,
+    /Last check failed: `pnpm check`\. Fix the failure and rerun it before finishing\./,
+  );
+  assert.match(singleFailed, /Unresolved mechanical notes this turn/);
+  assert.match(singleFailed, /- `src\/a\.ts`: Comments\n- `src\/b\.ts`: Debug artifacts/);
+
+  const multiFailed = reviewText(
+    { command: 'pnpm check', green: false, status: 'failed' },
+    undefined,
+    {
+      checks: [
+        { cwd: '/api', command: 'pnpm test', green: true, status: 'passed' },
+        { cwd: '/web', command: 'pnpm check', green: false, status: 'failed' },
+      ],
+    },
+  );
+  assert.match(multiFailed, /- `\/web`: `pnpm check` \(failed\)/);
+});
+
+test('notesMessage creates a frozen notice UserMessage with bounded summary', () => {
+  const short = notesMessage({ text: 'body', summary: '  short   note  ' });
+  assert.equal(short.role, 'user');
+  assert.deepEqual(short.content, [{ type: 'text', text: 'body' }]);
+  assert.deepEqual(short.source, {
+    kind: 'sideroom-notes',
+    form: 'notice',
+    summary: 'short note',
+  });
+  assert.equal(Object.isFrozen(short), true);
+
+  const long = notesMessage({ text: 'body', summary: 'x'.repeat(150) });
+  const summary = (long.source as { summary: string }).summary;
+  assert.equal(summary.length, 120);
+  assert.ok(summary.endsWith('…'));
 });

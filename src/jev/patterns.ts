@@ -35,9 +35,15 @@ export const CODE_COMMENT_PATTERN
   = /\/\*[\s\S]*?\*\/|^[ \t]*\/\/[^\n]*$/gmu;
 
 export const IMPORT_PATTERNS: readonly RegExp[] = [
-  /^[ \t]*(?:import|export)\s+(?:\{[^}]*\}|[^\n;]+)\s*from\s*['"](\.[^'"]+)['"]/gmu,
+  /^[ \t]*(?:import|export)\s+(?:type\s+)?(?:\{[^}]*\}|[^\n;]+)\s*from\s*['"](\.[^'"]+)['"]/gmu,
   /^[ \t]*import\s*['"](\.[^'"]+)['"]/gmu,
   /^[ \t]*(?:(?:const|let|var)\s+[\w{} ,]+\s*=\s*)?require\s*\(\s*['"](\.[^'"]+)['"]/gmu,
+];
+
+export const SPECIFIER_IMPORT_PATTERNS: readonly RegExp[] = [
+  /^[ \t]*(?:import|export)\s+(?:type\s+)?(?:\{[^}]*\}|[^\n;]+)\s*from\s*['"]([^.'"][^'"]*)['"]/gmu,
+  /^[ \t]*import\s*['"]([^.'"][^'"]*)['"]/gmu,
+  /^[ \t]*(?:(?:const|let|var)\s+[\w{} ,]+\s*=\s*)?require\s*\(\s*['"]([^.'"][^'"]*)['"]/gmu,
 ];
 
 export const PYTHON_IMPORT_PATTERN

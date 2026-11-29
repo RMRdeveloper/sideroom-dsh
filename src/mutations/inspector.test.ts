@@ -190,3 +190,53 @@ test('a blocking violation in a second file does not advance clean counters on t
   assert.equal(denial?.kind, 'deny');
   assert.equal(store.breaker('agent-1', 'braced-conditionals').blocks, 2);
 });
+
+test('a multi-file patch reports blocking violations across every file in one denial', async () => {
+  const store = loadedStore();
+  const inspector = createMutationInspector({
+    settings: SETTINGS,
+    store,
+    notes: createPendingNotes(),
+  });
+  const denial = await inspector.inspect(
+    inspection(
+      [
+        { path: 'src/first.ts', added: ['const x: any = 1;'] },
+        { path: 'src/second.ts', added: ['const y: any = 2;', 'if (!user) return 0;'] },
+      ],
+      'apply_patch',
+    ),
+  );
+  assert.equal(denial?.kind, 'deny');
+  assert.match(denial?.reason ?? '', /across 2 files/);
+  assert.match(denial?.reason ?? '', /src\/first\.ts:/);
+  assert.match(denial?.reason ?? '', /src\/second\.ts:/);
+  assert.equal(store.breaker('agent-1', 'explicit-any').blocks, 1);
+  assert.equal(store.breaker('agent-1', 'braced-conditionals').blocks, 1);
+});
+
+test('contextual lines prevent false positives while checking only added lines', async () => {
+  const inspector = createMutationInspector({
+    settings: SETTINGS,
+    store: loadedStore(),
+    notes: createPendingNotes(),
+  });
+  const denial = await inspector.inspect(
+    inspection([
+      {
+        path: 'src/app.ts',
+        added: ['  throw new Error("boom");'],
+        contextLines: [
+          'if (legacy) run();',
+          'try {',
+          '  work();',
+          '} catch (error) {',
+          '  throw new Error("boom");',
+          '}',
+        ],
+        addedIndices: [4],
+      },
+    ]),
+  );
+  assert.equal(denial, null);
+});

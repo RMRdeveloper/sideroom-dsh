@@ -71,6 +71,18 @@ function normalizeEquivalentCommand(command: string): string {
   if (collapsed === 'npm test') {
     return 'npm run test';
   }
+  if (collapsed === 'bun test') {
+    return 'bun run test';
+  }
+  if (
+    collapsed === 'pytest'
+    || collapsed === 'uv run pytest'
+    || collapsed === 'uv run pytest -q'
+    || collapsed === 'poetry run pytest'
+    || collapsed === 'poetry run pytest -q'
+  ) {
+    return 'pytest -q';
+  }
   const pnpmRun = /^pnpm run ([A-Za-z0-9:_-]+)$/.exec(collapsed);
   if (pnpmRun !== null) {
     return `pnpm ${pnpmRun[1]}`;
@@ -126,8 +138,10 @@ async function composerCommand(cwd: string): Promise<CheckCommand | null> {
   let manifest: unknown;
   try {
     manifest = JSON.parse(raw);
-  } catch {
-    return null;
+  } catch (error) {
+    throw new Error(`sideroom-dsh: invalid composer.json in ${cwd}`, {
+      cause: error,
+    });
   }
   const scripts
     = typeof manifest === 'object' && manifest !== null

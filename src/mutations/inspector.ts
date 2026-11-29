@@ -10,7 +10,10 @@ import {
   type GateTarget,
 } from '@/guidelines/gate.js';
 import { collectFindings, evaluate } from '@/rules/index.js';
-import { blockedReason } from '@/rules/report.js';
+import {
+  blockedFilesReason,
+  type BlockedFileEntry,
+} from '@/rules/report.js';
 import type { Finding } from '@/rules/types.js';
 import type { MutationInspection } from '@/mutations/changes.js';
 import type { PendingNote, PendingNotes } from '@/mutations/pending-notes.js';
@@ -36,8 +39,7 @@ export interface MutationInspector {
 }
 
 interface RuleOutcome {
-  blockedFilePath: string | null;
-  blocks: Finding[];
+  blockedFiles: BlockedFileEntry[];
   notes: PendingNote[];
 }
 
@@ -57,8 +59,7 @@ export function createMutationInspector({
 
   function inspectRules(call: MutationInspection): RuleOutcome {
     const outcome: RuleOutcome = {
-      blockedFilePath: null,
-      blocks: [],
+      blockedFiles: [],
       notes: [],
     };
     const collected: Array<{ path: string; findings: Finding[] }> = [];
@@ -72,38 +73,57 @@ export function createMutationInspector({
       }
       collected.push({
         path: change.path,
-        findings: collectFindings({ lines: change.added, language }),
+        findings: collectFindings({
+          lines: change.contextLines ?? change.added,
+          language,
+          ...(change.addedIndices === undefined
+            ? {}
+            : { addedIndices: change.addedIndices }),
+        }),
       });
     }
-    const blockingSet = new Set(settings.rules.blocking);
-    const ordered = [
-      ...collected.filter((entry) =>
-        entry.findings.some((finding) => blockingSet.has(finding.rule)),
-      ),
-      ...collected.filter(
-        (entry) =>
-          !entry.findings.some((finding) => blockingSet.has(finding.rule)),
-      ),
-    ];
-    for (const entry of ordered) {
-      const evaluation = evaluate({
-        findings: entry.findings,
-        config: settings.rules,
-        breaker: store.breaker,
-        agentId: call.agentId,
-      });
-      if (evaluation.blocks.length > 0) {
-        outcome.blockedFilePath = entry.path;
-        outcome.blocks = evaluation.blocks;
-        return outcome;
+    if (collected.length === 0) {
+      return outcome;
+    }
+    const evaluation = evaluate({
+      findings: collected.flatMap((entry) => entry.findings),
+      config: settings.rules,
+      breaker: store.breaker,
+      agentId: call.agentId,
+    });
+    const blockedRules = new Set(evaluation.blocks.map((finding) => finding.rule));
+    const degradedRules = new Set(
+      evaluation.notes
+        .filter((finding) => finding.degraded === true)
+        .map((finding) => finding.rule),
+    );
+    const notedRules = new Set(
+      evaluation.notes
+        .filter((finding) => finding.degraded !== true)
+        .map((finding) => finding.rule),
+    );
+    for (const entry of collected) {
+      const fileBlocks = entry.findings.filter((finding) =>
+        blockedRules.has(finding.rule),
+      );
+      if (fileBlocks.length > 0) {
+        outcome.blockedFiles.push({ filePath: entry.path, blocks: fileBlocks });
       }
-      if (evaluation.notes.length > 0) {
-        for (const finding of evaluation.notes) {
-          if (finding.degraded === true) {
-            store.markDegraded(call.agentId, finding.rule);
-          }
+      const fileNotes: Finding[] = [];
+      for (const finding of entry.findings) {
+        if (degradedRules.has(finding.rule)) {
+          fileNotes.push({ ...finding, degraded: true });
+        } else if (notedRules.has(finding.rule)) {
+          fileNotes.push(finding);
         }
-        outcome.notes.push({ target: entry.path, notes: evaluation.notes });
+      }
+      if (fileNotes.length > 0) {
+        outcome.notes.push({ target: entry.path, notes: fileNotes });
+      }
+    }
+    if (outcome.blockedFiles.length === 0) {
+      for (const rule of degradedRules) {
+        store.markDegraded(call.agentId, rule);
       }
     }
     return outcome;
@@ -128,13 +148,12 @@ export function createMutationInspector({
       return denial;
     }
     const outcome = inspectRules(call);
-    if (outcome.blockedFilePath !== null) {
+    if (outcome.blockedFiles.length > 0) {
       return {
         kind: 'deny',
-        reason: blockedReason({
+        reason: blockedFilesReason({
           toolName: call.toolName,
-          filePath: outcome.blockedFilePath,
-          blocks: outcome.blocks,
+          files: outcome.blockedFiles,
         }),
         info: RULE_ERROR_INFO,
       };

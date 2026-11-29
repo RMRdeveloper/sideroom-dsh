@@ -26,7 +26,7 @@ test('every default value is the expected one', () => {
       degradeAfter: 3,
       resetAfter: 5,
     },
-    review: { enabled: true, maxPasses: 2, skipWhenVerified: false },
+    review: { enabled: true, maxPasses: 2, skipWhenVerified: false, subagents: 'once' },
     prompt: { contract: true, explain: true },
     checks: { enabled: true },
     skills: {
@@ -34,6 +34,8 @@ test('every default value is the expected one', () => {
       packaged: true,
       monorepo: true,
       maxDepth: 3,
+      include: [],
+      exclude: [],
     },
     jev: {
       enabled: false,
@@ -73,7 +75,7 @@ test('every section can be replaced', () => {
       degradeAfter: 0,
       resetAfter: 1,
     },
-    review: { enabled: false, maxPasses: 1, skipWhenVerified: true },
+    review: { enabled: false, maxPasses: 1, skipWhenVerified: true, subagents: 'off' },
     prompt: { contract: false, explain: false },
     checks: { enabled: false },
     skills: {
@@ -81,6 +83,8 @@ test('every section can be replaced', () => {
       packaged: false,
       monorepo: false,
       maxDepth: 0,
+      include: ['sideroom-grill'],
+      exclude: ['sideroom-persona'],
     },
     jev: {
       enabled: false,
@@ -107,7 +111,7 @@ test('every section can be replaced', () => {
       degradeAfter: 0,
       resetAfter: 1,
     },
-    review: { enabled: false, maxPasses: 1, skipWhenVerified: true },
+    review: { enabled: false, maxPasses: 1, skipWhenVerified: true, subagents: 'off' },
     prompt: { contract: false, explain: false },
     checks: { enabled: false },
     skills: {
@@ -115,6 +119,8 @@ test('every section can be replaced', () => {
       packaged: false,
       monorepo: false,
       maxDepth: 0,
+      include: ['sideroom-grill'],
+      exclude: ['sideroom-persona'],
     },
     jev: {
       enabled: false,
@@ -137,11 +143,42 @@ test('every section can be replaced', () => {
 test('fallback rule lists are copies of the defaults', () => {
   const { settings } = normalizeConfig({});
   settings.rules.blocking.push('clear-names');
+  settings.skills.include.push('sideroom-grill');
+  settings.skills.exclude.push('sideroom-persona');
   assert.deepEqual(DEFAULTS.rules.blocking, [
     'braced-conditionals',
     'explicit-any',
     'swallowed-errors',
   ]);
+  assert.deepEqual(DEFAULTS.skills.include, []);
+  assert.deepEqual(DEFAULTS.skills.exclude, []);
+});
+
+test('skill include and exclude lists trim entries and fail fast on invalid input', () => {
+  const { settings, warnings } = normalizeConfig({
+    skills: {
+      include: ['  sideroom-grill  ', 'sideroom-debug'],
+      exclude: [' sideroom-debug '],
+    },
+  });
+  assert.deepEqual(settings.skills.include, ['sideroom-grill', 'sideroom-debug']);
+  assert.deepEqual(settings.skills.exclude, ['sideroom-debug']);
+  assert.deepEqual(warnings, [
+    'skill "sideroom-debug" is configured in both skills.include and skills.exclude; exclude wins',
+  ]);
+
+  assert.throws(
+    () => normalizeConfig({ skills: { include: 'sideroom-grill' } }),
+    /config\.skills\.include must be a list of non-empty strings/,
+  );
+  assert.throws(
+    () => normalizeConfig({ skills: { exclude: ['  '] } }),
+    /config\.skills\.exclude must be a list of non-empty strings/,
+  );
+  assert.throws(
+    () => normalizeConfig({ skills: { include: [123] } }),
+    /config\.skills\.include must be a list of non-empty strings/,
+  );
 });
 
 test('an unknown rule id fails fast at load time', () => {
@@ -450,5 +487,17 @@ test('turn-lifecycle settings validate positive integers and booleans', () => {
   assert.throws(
     () => normalizeConfig({ review: { skipWhenVerified: 'yes' } }),
     /config\.review\.skipWhenVerified must be a boolean/,
+  );
+  assert.throws(
+    () => normalizeConfig({ review: { subagents: 'always' } }),
+    /config\.review\.subagents must be one of: off, once, inherit/,
+  );
+  assert.throws(
+    () => normalizeConfig({ review: { subagents: 1 } }),
+    /config\.review\.subagents must be one of: off, once, inherit/,
+  );
+  assert.equal(
+    normalizeConfig({ review: { subagents: 'inherit' } }).settings.review.subagents,
+    'inherit',
   );
 });

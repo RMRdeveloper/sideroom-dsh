@@ -236,7 +236,7 @@ async function armReview(harness: Harness): Promise<void> {
 
 interface WritableFileSystem {
   resolve(path: string, options?: { cwd?: string }): Promise<{ targetKey: string }>;
-  stat(): Promise<{ type: string } | undefined>;
+  stat(target: { targetKey: string }): Promise<{ type: string } | undefined>;
   readText(target: { targetKey: string }): Promise<string>;
 }
 
@@ -244,7 +244,10 @@ function writableFileSystem(content: string): WritableFileSystem {
   let stats = 0;
   return {
     resolve: (path) => Promise.resolve({ targetKey: path }),
-    stat: () => {
+    stat: (target) => {
+      if (target.targetKey.startsWith('.dsh/')) {
+        return Promise.resolve(undefined);
+      }
       stats += 1;
       return Promise.resolve(stats === 1 ? undefined : { type: 'file' });
     },
@@ -363,6 +366,42 @@ test('packaged and monorepo registration are independent', async () => {
   await apply(harness.context, { skills: { packaged: false, monorepo: false } });
   assert.deepEqual(probe.registered, []);
   assert.equal(probe.providers, 0);
+});
+
+test('skills.include and skills.exclude filter packaged skills', async () => {
+  const probe = createSkillsProbe();
+  const harness = createHarness({ services: { skills: probe.service } });
+  await apply(harness.context, {
+    skills: {
+      include: ['sideroom-grill', 'sideroom-debug', 'sideroom-review'],
+      exclude: ['sideroom-review'],
+    },
+  });
+  assert.deepEqual(probe.registered.sort(), [
+    'sideroom-debug',
+    'sideroom-grill',
+  ]);
+});
+
+test('sideroom_guidelines appends project-local guidelines from the workspace fs', async () => {
+  const fs = {
+    resolve: (filePath: string) => Promise.resolve({ targetKey: filePath }),
+    stat: (target: { targetKey: string }) =>
+      Promise.resolve(
+        target.targetKey === '.dsh/sideroom/guidelines.md'
+          ? { type: 'file' }
+          : undefined,
+      ),
+    readText: () => Promise.resolve('Always validate at HTTP boundaries.'),
+  };
+  const harness = createHarness({ services: { fs } });
+  await apply(harness.context, {});
+  const loaded = (await guidelinesTool(harness).execute(
+    { path: APP_PATH },
+    WRITE_EXEC,
+  )) as { content: string };
+  assert.match(loaded.content, /## Project guidelines/);
+  assert.match(loaded.content, /Always validate at HTTP boundaries\./);
 });
 
 test('a new turn clears the loaded guides', async () => {
@@ -1446,4 +1485,188 @@ test('the contract prompt section hides when the step toolSet exposes no mutatio
   assert.equal(resolveText({ toolSet: {} }), '');
   visible.add('write');
   assert.match(resolveText({ toolSet: {} }), /Sideroom quality gate/);
+});
+
+test('a DSH foreground bash call with non-zero exitCode marks the check as failed instead of green', async () => {
+  const directory = createCheckDirectory();
+  try {
+    const harness = createHarness({
+      services: { workingDirectory: workingDirectoryService(directory) },
+    });
+    await apply(harness.context, {});
+    const preStep = listenerFor(harness, 'agent/pre-step');
+    const preExecute = listenerFor(harness, 'tools/pre-execute');
+    const postExecute = listenerFor(harness, 'tools/post-execute');
+    const accept = (): Promise<{ kind: string }> =>
+      Promise.resolve({ kind: 'accept' });
+
+    preStep({ agent: SHELL_EXEC.agent, turn: 1 }, () => undefined);
+    await guidelinesTool(harness).execute({ path: APP_PATH }, SHELL_EXEC);
+    const mutationExec = { ...WRITE_EXEC, agent: SHELL_EXEC.agent };
+    await preExecute(mutationExec, () => undefined);
+    await postExecute(mutationExec, { isError: false, content: [] }, accept);
+    const failedRun = { ...SHELL_EXEC, callId: 'shell-exit-1' };
+    await preExecute(failedRun, () => undefined);
+    await postExecute(
+      failedRun,
+      {
+        isError: false,
+        content: [],
+        value: {
+          kind: 'foreground',
+          cwd: directory,
+          exitCode: 1,
+          signal: null,
+          timedOut: false,
+          aborted: false,
+        },
+      },
+      accept,
+    );
+
+    const steer = captureSteer();
+    await listenerFor(harness, 'agent/turn-stopping')({
+      agent: steer.agent,
+      turn: 1,
+      signal: new AbortController().signal,
+    });
+    const message = steer.messages[0] as ReviewMessage;
+    assert.match(
+      message.content[0].text,
+      /Last check failed: `npm run check`\. Fix the failure and rerun it before finishing\./,
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('session compaction and resume events invalidate cached guidelines', async () => {
+  const harness = createHarness();
+  await apply(harness.context, { guidelines: { ttlTurns: 5 } });
+  const preStep = listenerFor(harness, 'agent/pre-step');
+  const preExecute = listenerFor(harness, 'tools/pre-execute');
+  const sessionEvent = listenerFor(harness, 'session/event');
+  const agentCreated = listenerFor(harness, 'agent/created');
+
+  preStep({ agent: { id: AGENT_ID }, turn: 1 }, () => undefined);
+  await guidelinesTool(harness).execute({ path: APP_PATH }, WRITE_EXEC);
+  assert.equal(await preExecute(WRITE_EXEC, () => undefined), undefined);
+
+  sessionEvent(
+    { id: AGENT_ID },
+    { type: 'user/message', surfaceOp: { op: 'replace', startSeq: 0, endSeq: 3 } },
+  );
+  const deniedAfterReplace = (await preExecute(WRITE_EXEC, () => undefined)) as {
+    kind: string;
+  };
+  assert.equal(deniedAfterReplace.kind, 'deny');
+
+  await guidelinesTool(harness).execute({ path: APP_PATH }, WRITE_EXEC);
+  assert.equal(await preExecute(WRITE_EXEC, () => undefined), undefined);
+
+  agentCreated({ agent: { id: AGENT_ID }, source: 'compact' });
+  const deniedAfterCompact = (await preExecute(WRITE_EXEC, () => undefined)) as {
+    kind: string;
+  };
+  assert.equal(deniedAfterCompact.kind, 'deny');
+});
+
+test('a rejected pre-step does not clear loaded guides or turn state', async () => {
+  const harness = createHarness();
+  await apply(harness.context, {});
+  const preStep = listenerFor(harness, 'agent/pre-step');
+  const preExecute = listenerFor(harness, 'tools/pre-execute');
+
+  await preStep({ agent: { id: AGENT_ID }, turn: 1 }, () =>
+    Promise.resolve({ kind: 'enter', messages: [] }),
+  );
+  await guidelinesTool(harness).execute({ path: APP_PATH }, WRITE_EXEC);
+  assert.equal(await preExecute(WRITE_EXEC, () => undefined), undefined);
+
+  const rejected = await preStep({ agent: { id: AGENT_ID }, turn: 2 }, () =>
+    Promise.resolve({ kind: 'reject' }),
+  );
+  assert.deepEqual(rejected, { kind: 'reject' });
+  assert.equal(await preExecute(WRITE_EXEC, () => undefined), undefined);
+});
+
+test('sideroom_guidelines registers with a conditional when predicate when tools.get exists', async () => {
+  let registeredOptions: { when?: (context: { agent: unknown }) => boolean } | undefined;
+  const visible = new Set<string>();
+  const harness = createHarness();
+  const contextWithLookup = Object.assign(
+    Object.create(null) as Record<string, unknown>,
+    harness.context,
+    {
+      tools: {
+        register: (
+          definition: RegisteredTool,
+          options?: { when?: (context: { agent: unknown }) => boolean },
+        ) => {
+          harness.tools.set(definition.name, definition);
+          registeredOptions = options;
+          return () => undefined;
+        },
+        get: (toolName: string) => (visible.has(toolName) ? {} : undefined),
+      },
+    },
+  ) as unknown as Context;
+
+  await apply(contextWithLookup, {});
+  assert.equal(typeof registeredOptions?.when, 'function');
+  assert.equal(registeredOptions?.when?.({ agent: { id: AGENT_ID } }), false);
+  visible.add('edit');
+  assert.equal(registeredOptions?.when?.({ agent: { id: AGENT_ID } }), true);
+});
+
+test('clear, resume, compaction/summary, and compaction/end invalidate guides while normal events preserve them', async () => {
+  const harness = createHarness();
+  await apply(harness.context, { guidelines: { ttlTurns: 5 } });
+  const preStep = listenerFor(harness, 'agent/pre-step');
+  const preExecute = listenerFor(harness, 'tools/pre-execute');
+  const sessionEvent = listenerFor(harness, 'session/event');
+  const agentCreated = listenerFor(harness, 'agent/created');
+
+  preStep({ agent: { id: AGENT_ID }, turn: 1 }, () => undefined);
+  await guidelinesTool(harness).execute({ path: APP_PATH }, WRITE_EXEC);
+
+  agentCreated({ agent: { id: AGENT_ID }, source: 'new' });
+  sessionEvent({ id: AGENT_ID }, { type: 'user/message', surfaceOp: null });
+  sessionEvent(
+    { id: AGENT_ID },
+    { type: 'user/message', surfaceOp: { op: 'append' } },
+  );
+  assert.equal(await preExecute(WRITE_EXEC, () => undefined), undefined);
+
+  for (const trigger of [
+    () => agentCreated({ agent: { id: AGENT_ID }, source: 'clear' }),
+    () => agentCreated({ agent: { id: AGENT_ID }, source: 'resume' }),
+    () => sessionEvent({ id: AGENT_ID }, { type: 'compaction/summary' }),
+    () => sessionEvent({ id: AGENT_ID }, { type: 'compaction/end' }),
+  ]) {
+    trigger();
+    const denied = (await preExecute(WRITE_EXEC, () => undefined)) as { kind: string };
+    assert.equal(denied.kind, 'deny');
+    await guidelinesTool(harness).execute({ path: APP_PATH }, WRITE_EXEC);
+    assert.equal(await preExecute(WRITE_EXEC, () => undefined), undefined);
+  }
+});
+
+test('synchronous reject in pre-step preserves loaded guides while synchronous enter advances turns', async () => {
+  const harness = createHarness();
+  await apply(harness.context, {});
+  const preStep = listenerFor(harness, 'agent/pre-step');
+  const preExecute = listenerFor(harness, 'tools/pre-execute');
+
+  preStep({ agent: { id: AGENT_ID }, turn: 1 }, () => ({ kind: 'enter', messages: [] }));
+  await guidelinesTool(harness).execute({ path: APP_PATH }, WRITE_EXEC);
+  assert.equal(await preExecute(WRITE_EXEC, () => undefined), undefined);
+
+  const rejected = preStep({ agent: { id: AGENT_ID }, turn: 2 }, () => ({ kind: 'reject' }));
+  assert.deepEqual(rejected, { kind: 'reject' });
+  assert.equal(await preExecute(WRITE_EXEC, () => undefined), undefined);
+
+  preStep({ agent: { id: AGENT_ID }, turn: 2 }, () => ({ kind: 'enter', messages: [] }));
+  const denied = (await preExecute(WRITE_EXEC, () => undefined)) as { kind: string };
+  assert.equal(denied.kind, 'deny');
 });

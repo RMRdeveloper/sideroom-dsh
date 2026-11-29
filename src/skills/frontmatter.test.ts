@@ -60,24 +60,81 @@ test('a body without a trailing newline keeps its exact text', () => {
   assert.equal(parseFrontmatter('---\na: b\n---\nlast line').body, 'last line');
 });
 
+test('parses nested metadata entries without leaking them into top-level fields', () => {
+  const parsed = parseFrontmatter(
+    '---\nname: demo\nmetadata:\n  author: RMRdeveloper\n  version: "1.0"\ndescription: Demo\n---\nbody',
+  );
+  assert.deepEqual(parsed.fields, { name: 'demo', description: 'Demo' });
+  assert.deepEqual(parsed.metadata, { author: 'RMRdeveloper', version: '1.0' });
+  assert.equal(parsed.body, 'body');
+});
+
+test('skips nested maps under non-metadata keys without leaking entries', () => {
+  const parsed = parseFrontmatter(
+    '---\nname: demo\nextra:\n  nested: ignored\ndescription: Demo\n---\nbody',
+  );
+  assert.deepEqual(parsed.fields, { name: 'demo', description: 'Demo' });
+  assert.equal(parsed.metadata, undefined);
+});
+
+test('parses literal block scalars with preserved newlines', () => {
+  const parsed = parseFrontmatter(
+    '---\nname: demo\nwhenToUse: |\n  First line.\n  Second line.\n\n  Third paragraph.\ndescription: Demo\n---\nbody',
+  );
+  assert.equal(
+    parsed.fields.whenToUse,
+    'First line.\nSecond line.\n\nThird paragraph.',
+  );
+  assert.equal(parsed.fields.description, 'Demo');
+});
+
+test('parses folded block scalars into single-space lines while keeping paragraph breaks', () => {
+  const parsed = parseFrontmatter(
+    '---\nname: demo\nwhenToUse: >-\n  Use when A\n  and B.\n\n  Not for C.\n---\nbody',
+  );
+  assert.equal(parsed.fields.whenToUse, 'Use when A and B.\n\nNot for C.');
+});
+
+test('parses literal strip block scalars ending at frontmatter end', () => {
+  const parsed = parseFrontmatter(
+    '---\nname: demo\nwhenToUse: |-\n  Line A\n  Line B\n---\nbody',
+  );
+  assert.equal(parsed.fields.whenToUse, 'Line A\nLine B');
+});
+
+test('parses folded block scalars with > indicator', () => {
+  const parsed = parseFrontmatter(
+    '---\nname: demo\nwhenToUse: >\n  Line A\n  Line B\n---\nbody',
+  );
+  assert.equal(parsed.fields.whenToUse, 'Line A Line B');
+});
+
 test('boolean fields accept every true spelling', () => {
   for (const raw of ['true', 'yes', 'on', '1', ' TRUE ', 'On']) {
-    assert.equal(booleanField({ flag: raw }, 'flag', false), true, raw);
+    assert.equal(
+      booleanField({ fields: { flag: raw }, key: 'flag', fallback: false }),
+      true,
+      raw,
+    );
   }
 });
 
 test('boolean fields accept every false spelling', () => {
   for (const raw of ['false', 'no', 'off', '0', ' FALSE ', 'Off']) {
-    assert.equal(booleanField({ flag: raw }, 'flag', true), false, raw);
+    assert.equal(
+      booleanField({ fields: { flag: raw }, key: 'flag', fallback: true }),
+      false,
+      raw,
+    );
   }
 });
 
 test('an unknown boolean spelling falls back', () => {
-  assert.equal(booleanField({ flag: 'maybe' }, 'flag', true), true);
-  assert.equal(booleanField({ flag: 'maybe' }, 'flag', false), false);
+  assert.equal(booleanField({ fields: { flag: 'maybe' }, key: 'flag', fallback: true }), true);
+  assert.equal(booleanField({ fields: { flag: 'maybe' }, key: 'flag', fallback: false }), false);
 });
 
 test('a missing boolean field falls back', () => {
-  assert.equal(booleanField({}, 'flag', true), true);
-  assert.equal(booleanField({}, 'flag', false), false);
+  assert.equal(booleanField({ fields: {}, key: 'flag', fallback: true }), true);
+  assert.equal(booleanField({ fields: {}, key: 'flag', fallback: false }), false);
 });

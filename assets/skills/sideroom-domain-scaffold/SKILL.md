@@ -1,6 +1,7 @@
 ---
 name: sideroom-domain-scaffold
 description: Build or complete the domain glossary in CONTEXT.md from existing code, without interviewing anyone. Use when asked to document a brownfield domain.
+whenToUse: Use when asked to derive or complete a domain glossary from an existing brownfield codebase without interviewing the user during the scan. Do not use for interactive mid-conversation term clarification (use sideroom-domain-modeling).
 license: MIT
 metadata:
   author: RMRdeveloper
@@ -20,8 +21,10 @@ into the glossary. Nobody is interviewed while the scan runs.
   they are not a source of new terms.
 - Reconcile by prevalence and centrality: the dominant, core-module usage wins. Record
   each call as an assumption for later review.
-- Merge, never rebuild. An existing `CONTEXT.md` is curated truth: add and sharpen
-  only. A contradiction with the code joins the conflict list; the entry stands.
+- Merge, never rebuild. An existing glossary is curated truth: add and sharpen only.
+  If `CONTEXT.md` is already an architecture or system-context document, leave it
+  intact and write the glossary to `GLOSSARY.md` instead. A contradiction with the code
+  joins the conflict list; the entry stands.
 - Entry format, glossary purity, lazy file creation and multi-context routing belong
   to `sideroom-domain-modeling`.
 - Write no ADRs. Trade-offs cannot be validated without humans; hard choices found in

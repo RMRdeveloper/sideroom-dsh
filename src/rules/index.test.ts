@@ -729,3 +729,301 @@ for (const entry of CASES) {
     );
   });
 }
+
+test('detects multiline braceless if and ignores braced multiline if', () => {
+  const braceless = collectFindings({
+    language: 'typescript',
+    lines: ['if (', '  ready && active', ') return 0;'],
+  });
+  assert.deepEqual(
+    braceless.map((finding) => finding.rule),
+    ['braced-conditionals'],
+  );
+
+  const braced = collectFindings({
+    language: 'typescript',
+    lines: ['if (', '  ready && active', ') {', '  return 0;', '}'],
+  });
+  assert.deepEqual(braced, []);
+});
+
+test('detects Python except pass followed by dedented code and ignores strings', () => {
+  const findings = collectFindings({
+    language: 'python',
+    lines: [
+      'def load():',
+      '    try:',
+      '        return read()',
+      '    except ValueError:',
+      '        pass',
+      '    return default_value',
+    ],
+  });
+  assert.deepEqual(
+    findings.map((finding) => finding.rule),
+    ['swallowed-errors'],
+  );
+
+  const inString = collectFindings({
+    language: 'typescript',
+    lines: ['const sample = "} catch (error) { return null; }";'],
+  });
+  assert.deepEqual(inString, []);
+
+  const returningMessage = collectFindings({
+    language: 'typescript',
+    lines: ['} catch (error) { return \'fallback message\'; }'],
+  });
+  assert.deepEqual(returningMessage, []);
+});
+
+test('nested braces inside catch do not truncate body inspection', () => {
+  const findings = collectFindings({
+    language: 'typescript',
+    lines: [
+      '} catch (error) {',
+      '  if (shouldLog) {',
+      '    console.warn(error);',
+      '  }',
+      '  throw error;',
+      '}',
+    ],
+  });
+  assert.deepEqual(findings, []);
+});
+
+test('rust assigned ok conversion is not flagged as a swallowed error', () => {
+  assert.deepEqual(
+    collectFindings({
+      language: 'rust',
+      lines: ['let maybe = parse_input().ok();', 'return load().ok();'],
+    }),
+    [],
+  );
+});
+
+test('python vague parameter names and addedIndices filtering work accurately', () => {
+  const python = collectFindings({
+    language: 'python',
+    lines: ['def process(data):', '    return data'],
+  });
+  assert.deepEqual(
+    python.map((finding) => finding.rule),
+    ['clear-names'],
+  );
+
+  const scoped = collectFindings({
+    language: 'typescript',
+    lines: ['const data = 1;', 'export const count = 2;'],
+    addedIndices: [1],
+  });
+  assert.deepEqual(scoped, []);
+});
+
+test('braced-conditionals handles multiline else, unclosed parens, comments, and addedIndices ranges', () => {
+  assert.deepEqual(
+    collectFindings({
+      language: 'typescript',
+      lines: ['if (ok) {', '  run();', '} else', '  stop();'],
+    }).map((finding) => finding.rule),
+    ['braced-conditionals'],
+  );
+
+  assert.deepEqual(
+    collectFindings({
+      language: 'typescript',
+      lines: ['if (ok) {', '  run();', '} else', '  {', '    stop();', '  }'],
+    }),
+    [],
+  );
+
+  assert.deepEqual(
+    collectFindings({
+      language: 'typescript',
+      lines: ['if (ok) {', '  run();', '} else', '  if (other) {', '    stop();', '  }'],
+    }),
+    [],
+  );
+
+  assert.deepEqual(
+    collectFindings({
+      language: 'typescript',
+      lines: ['if (unclosed'],
+    }),
+    [],
+  );
+
+  assert.deepEqual(
+    collectFindings({
+      language: 'typescript',
+      lines: ['if (', '  ready', '  && active', ') stop();'],
+      addedIndices: [1],
+    }).map((finding) => finding.rule),
+    ['braced-conditionals'],
+  );
+
+  assert.deepEqual(
+    collectFindings({
+      language: 'typescript',
+      lines: ['if (', '  ready', '  && active', ') stop();', 'const done = 1;'],
+      addedIndices: [4],
+    }),
+    [],
+  );
+
+  assert.deepEqual(
+    collectFindings({
+      language: 'typescript',
+      lines: ['if (ok) /* { */ stop();'],
+    }).map((finding) => finding.rule),
+    ['braced-conditionals'],
+  );
+
+  assert.deepEqual(
+    collectFindings({
+      language: 'typescript',
+      lines: ['if (ok) {', '  run();', '} else stop();', 'const done = 1;'],
+      addedIndices: [3],
+    }),
+    [],
+  );
+
+  assert.deepEqual(
+    collectFindings({
+      language: 'python',
+      lines: ['if ok:', '    run()'],
+    }),
+    [],
+  );
+});
+
+test('swallowed-errors handles python, go, rust, and js edge cases plus addedIndices filtering', () => {
+  assert.deepEqual(
+    collectFindings({
+      language: 'python',
+      lines: ['except ValueError:', '    continue'],
+    }).map((finding) => finding.rule),
+    ['swallowed-errors'],
+  );
+
+  assert.deepEqual(
+    collectFindings({
+      language: 'python',
+      lines: ['except ValueError:', '    return None'],
+    }).map((finding) => finding.rule),
+    ['swallowed-errors'],
+  );
+
+  assert.deepEqual(
+    collectFindings({
+      language: 'python',
+      lines: ['except ValueError:', '    # only a comment'],
+    }).map((finding) => finding.rule),
+    ['swallowed-errors'],
+  );
+
+  assert.deepEqual(
+    collectFindings({
+      language: 'python',
+      lines: ['except ValueError:', '    log_error()', '    pass'],
+    }),
+    [],
+  );
+
+  assert.deepEqual(
+    collectFindings({
+      language: 'python',
+      lines: ['except ValueError:', '    pass', 'count = 1'],
+      addedIndices: [2],
+    }),
+    [],
+  );
+
+  assert.deepEqual(
+    collectFindings({
+      language: 'go',
+      lines: ['if err != nil {}', 'count := 1'],
+      addedIndices: [1],
+    }),
+    [],
+  );
+
+  assert.deepEqual(
+    collectFindings({
+      language: 'rust',
+      lines: ['', 'const A = run().ok();', 'static B = run().ok();', 'run().ok();'],
+      addedIndices: [0, 1, 2],
+    }),
+    [],
+  );
+
+  assert.deepEqual(
+    collectFindings({
+      language: 'rust',
+      lines: ['let _ = run();', 'run().ok();'],
+    }).map((finding) => finding.rule),
+    ['swallowed-errors', 'swallowed-errors'],
+  );
+
+  assert.deepEqual(
+    collectFindings({
+      language: 'typescript',
+      lines: [
+        '} catch (error) { return "fallback"; }',
+        '} catch (error) { return `fallback`; }',
+      ],
+    }),
+    [],
+  );
+
+  assert.deepEqual(
+    collectFindings({
+      language: 'typescript',
+      lines: ['} catch (error) {', '  log(error);', '  return null;', '}'],
+    }),
+    [],
+  );
+
+  assert.deepEqual(
+    collectFindings({
+      language: 'typescript',
+      lines: ['} catch (error) {', '  // ignored', '}'],
+    }).map((finding) => finding.rule),
+    ['swallowed-errors'],
+  );
+
+  assert.deepEqual(
+    collectFindings({
+      language: 'typescript',
+      lines: ['} catch (error) {}', 'const count = 1;'],
+      addedIndices: [1],
+    }),
+    [],
+  );
+});
+
+test('all note detectors and explicit-any respect addedIndices and python string masking', () => {
+  assert.deepEqual(
+    collectFindings({
+      language: 'typescript',
+      lines: [
+        'const data: any = 1;',
+        'console.log(data);',
+        '// TODO: fix later',
+        '// const old = 1;',
+        '// @ts-ignore',
+        'export const count = 2;',
+      ],
+      addedIndices: [5],
+    }),
+    [],
+  );
+
+  assert.deepEqual(
+    collectFindings({
+      language: 'python',
+      lines: ['label = "# TODO: not a comment"'],
+    }),
+    [],
+  );
+});

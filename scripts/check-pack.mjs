@@ -32,21 +32,21 @@ function check(condition, message) {
   }
 }
 
-function run(command, args, options = {}) {
-  const result = spawnSync(command, args, {
+function run({ command, args, options = {} }) {
+  const spawnResult = spawnSync(command, args, {
     cwd: PACKAGE_ROOT,
     encoding: 'utf8',
     shell: process.platform === 'win32',
     ...options,
   });
-  if (result.status !== 0) {
+  if (spawnResult.status !== 0) {
     throw new Error(
-      `${command} ${args.join(' ')} failed (${result.status}): ${(
-        result.stderr || result.stdout
+      `${command} ${args.join(' ')} failed (${spawnResult.status}): ${(
+        spawnResult.stderr || spawnResult.stdout
       ).trim()}`,
     );
   }
-  return result.stdout;
+  return spawnResult.stdout;
 }
 
 function verifyPublishSurface() {
@@ -229,7 +229,7 @@ function verifyPackList(files) {
 async function verifyExtractedEntry(tarball, workDirectory) {
   const extractDirectory = join(workDirectory, 'extract');
   mkdirSync(extractDirectory, { recursive: true });
-  run('tar', ['-xzf', tarball, '-C', extractDirectory]);
+  run({ command: 'tar', args: ['-xzf', tarball, '-C', extractDirectory] });
   const packageDirectory = join(extractDirectory, 'package');
   const entry = join(packageDirectory, 'lib', 'index.js');
   check(existsSync(entry), 'tarball: lib/index.js is missing');
@@ -282,15 +282,18 @@ async function verifyExtractedEntry(tarball, workDirectory) {
     );
   }
   for (const skill of [
-    'sideroom-user-stories',
-    'sideroom-codebase-design',
-    'sideroom-domain-modeling',
-    'sideroom-guidelines',
     'sideroom-architecture',
-    'sideroom-grill',
-    'sideroom-persona',
+    'sideroom-codebase-design',
+    'sideroom-debug',
+    'sideroom-domain-modeling',
     'sideroom-domain-scaffold',
+    'sideroom-grill',
+    'sideroom-guidelines',
     'sideroom-improve-architecture',
+    'sideroom-persona',
+    'sideroom-review',
+    'sideroom-test-design',
+    'sideroom-user-stories',
   ]) {
     check(
       existsSync(join(assetRoot, skill, 'SKILL.md')),
@@ -323,21 +326,21 @@ try {
   await verifyLocale();
   verifyIcon();
 
-  const output = run(
-    'npm',
-    [
+  const output = run({
+    command: 'npm',
+    args: [
       'pack',
       '--json',
       '--pack-destination',
       workDirectory,
     ],
-    {
+    options: {
       env: {
         ...process.env,
         npm_config_cache: join(workDirectory, 'npm-cache'),
       },
     },
-  );
+  });
   const [packed] = JSON.parse(output);
   check(packed !== undefined, 'npm pack produced no artifact');
   if (packed === undefined) {

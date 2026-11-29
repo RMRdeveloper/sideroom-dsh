@@ -1,5 +1,11 @@
+import { resolve as resolvePath } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
-import type { ToolExecution } from '@deepseek-ai/dsh-tools';
+import type {
+  ToolExecution,
+  ToolExecutionResult,
+} from '@deepseek-ai/dsh-tools';
+import type { ShellResultOutcome } from '@/checks/status.js';
+import { stringArgument } from '@/dsh/arguments.js';
 import { DSH_SERVICE } from '@/dsh/services.js';
 import { isMissingPathError } from '@/errors.js';
 import {
@@ -119,6 +125,79 @@ export async function readFileText({
     }
     return undefined;
   }
+}
+export interface ParsedShellOutcome {
+  outcome: ShellResultOutcome;
+  cwd?: string;
+}
+
+export function shellWorkingDirectoryOf({
+  baseCwd,
+  args,
+}: {
+  baseCwd: string;
+  args: unknown;
+}): string {
+  const workdir = stringArgument(args, 'workdir').trim();
+  if (workdir === '') {
+    return baseCwd;
+  }
+  return resolvePath(baseCwd, workdir);
+}
+
+export function shellOutcomeOf(
+  executionResult: Readonly<ToolExecutionResult>,
+): ParsedShellOutcome {
+  if (executionResult.isError) {
+    return { outcome: 'failed' };
+  }
+  const candidate
+    = 'value' in executionResult ? executionResult.value : undefined;
+  if (typeof candidate !== 'object' || candidate === null || Array.isArray(candidate)) {
+    return { outcome: 'passed' };
+  }
+  const record = candidate as Record<string, unknown>;
+  const cwd
+    = typeof record.cwd === 'string' && record.cwd.trim() !== ''
+      ? record.cwd.trim()
+      : undefined;
+  const withCwd = cwd === undefined ? {} : { cwd };
+  if (record.kind === 'background' || record.kind === 'promoted') {
+    return { outcome: 'pending', ...withCwd };
+  }
+  if (record.kind === 'foreground') {
+    const passed
+      = record.exitCode === 0
+        && record.timedOut !== true
+        && record.aborted !== true
+        && (record.signal === null || record.signal === undefined)
+        && record.stopped === undefined;
+    return { outcome: passed ? 'passed' : 'failed', ...withCwd };
+  }
+  return { outcome: 'passed', ...withCwd };
+}
+
+export function isPlanApprovedResult(
+  executionResult: Readonly<ToolExecutionResult>,
+): boolean {
+  if (executionResult.isError || !('value' in executionResult)) {
+    return false;
+  }
+  const value = executionResult.value;
+  return (
+    typeof value === 'object'
+    && value !== null
+    && (value as { approved?: unknown }).approved === true
+  );
+}
+
+export function isPlanRevisionResult(
+  executionResult: Readonly<ToolExecutionResult>,
+): boolean {
+  return (
+    executionResult.isError
+    && executionResult.error?.info?.code === 'PLAN_REVISION_REQUESTED'
+  );
 }
 
 export async function mutationInspectionOf(

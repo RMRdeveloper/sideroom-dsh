@@ -1,6 +1,7 @@
 ---
 name: sideroom-domain-modeling
 description: Sharpen ambiguous domain terms into glossary entries in CONTEXT.md, and record a decision as an ADR when it is hard to reverse.
+whenToUse: Use mid-conversation when a domain term is ambiguous, overloaded, or conflicts with the glossary, or when deciding whether to record an ADR. Do not use for an unattended brownfield codebase scan (use sideroom-domain-scaffold).
 license: MIT
 metadata:
   author: RMRdeveloper
@@ -25,9 +26,12 @@ A resolved term lands in `CONTEXT.md` the moment it resolves, inline, mid-conver
 one or two sentences saying what the thing **is**, plus the rejected synonyms under
 `_Avoid_`.
 
-`CONTEXT.md` is a glossary and nothing else. Refuse implementation detail, spec prose
-and scratch notes, and say why. In a repo with a `CONTEXT-MAP.md` at the root, terms go
-into the per-context file the map points at.
+`CONTEXT.md` is a glossary and nothing else when it serves as the domain glossary.
+Refuse implementation detail, spec prose and scratch notes inside the glossary, and say
+why. If the repository already uses `CONTEXT.md` as an architecture or system-context
+document, leave it intact and place the glossary in `GLOSSARY.md` (or the path the
+project designates). In a repo with a `CONTEXT-MAP.md` at the root, terms go into the
+per-context file the map points at.
 
 Create files lazily: nothing exists until the first term or decision crystallises. Keep
 the glossary lean; it gets shorter as often as it grows. Split an overloaded term, drop
@@ -44,6 +48,8 @@ once: hard to reverse, surprising without context, and the result of a real trad
 When refusing, name the gate that failed.
 
 The ADR names the rejected alternatives, the trade-off, and what reopens the decision.
+Use [references/templates.md](references/templates.md) for concrete glossary,
+`CONTEXT-MAP.md`, and `docs/adr/` shapes.
 
 ## Before you finish
 

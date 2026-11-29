@@ -8,6 +8,16 @@ const LABELS = {
 
 export type FindingLabel = keyof typeof LABELS;
 
+export interface BlockedFileEntry {
+  filePath: string;
+  blocks: Finding[];
+}
+
+export interface BlockedFilesReasonInput {
+  toolName: string;
+  files: readonly BlockedFileEntry[];
+}
+
 export interface BlockedReasonInput {
   toolName: string;
   filePath: string;
@@ -40,6 +50,30 @@ export function blockedReason({
   const plural = blocks.length === 1 ? '' : 's';
   return `Sideroom blocked this ${toolName} of ${filePath}: the lines you added break ${blocks.length} guideline rule${plural}.
 ${lines}
+Fix those lines and retry the same call. A rule that keeps firing degrades to a note instead of blocking again.`;
+}
+
+export function blockedFilesReason({
+  toolName,
+  files,
+}: BlockedFilesReasonInput): string {
+  if (files.length === 1) {
+    return blockedReason({
+      toolName,
+      filePath: files[0].filePath,
+      blocks: files[0].blocks,
+    });
+  }
+  const total = files.reduce((sum, entry) => sum + entry.blocks.length, 0);
+  const plural = total === 1 ? '' : 's';
+  const sections = files.map((entry) => {
+    const lines = entry.blocks
+      .map((finding) => describeFinding(finding, 'blocked'))
+      .join('\n');
+    return `${entry.filePath}:\n${lines}`;
+  });
+  return `Sideroom blocked this ${toolName} across ${files.length} files: the lines you added break ${total} guideline rule${plural}.
+${sections.join('\n')}
 Fix those lines and retry the same call. A rule that keeps firing degrades to a note instead of blocking again.`;
 }
 

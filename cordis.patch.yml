@@ -24,6 +24,7 @@
           enabled: true
           maxPasses: 2
           skipWhenVerified: false
+          subagents: once
         prompt:
           contract: true
           explain: true
@@ -34,6 +35,8 @@
           packaged: true
           monorepo: true
           maxDepth: 3
+          include: []
+          exclude: []
         jev:
           enabled: false
           keyEnv: TYPESAFE_API_KEY

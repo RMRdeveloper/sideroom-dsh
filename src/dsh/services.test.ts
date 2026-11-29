@@ -9,6 +9,9 @@ import {
   adaptPromptSection,
   credentialsLookup,
   fileSystemPort,
+  hasToolLookup,
+  hasVisibleMutationTool,
+  isSubagent,
   warningSinkOf,
 } from '@/dsh/services.js';
 import { promptSections } from '@/prompt.js';
@@ -29,12 +32,62 @@ function fakeContext(overrides: Record<string, unknown> = {}): Context {
   } as unknown as Context;
 }
 
-test('adaptPromptSection returns non-contract sections and sections without tools.get unchanged', () => {
+test('adaptPromptSection leaves unknown sections and contract without tools.get unchanged', () => {
   const ctxWithGet = fakeContext({ tools: { get: () => ({}) } });
-  assert.equal(adaptPromptSection(ctxWithGet, EXPLAIN_SECTION), EXPLAIN_SECTION);
+  const custom = { name: 'sideroom.other', order: 1, text: 'hi', interpolate: false as const };
+  assert.equal(adaptPromptSection(ctxWithGet, custom), custom);
 
   const ctxWithoutGet = fakeContext({ tools: {} });
   assert.equal(adaptPromptSection(ctxWithoutGet, CONTRACT_SECTION), CONTRACT_SECTION);
+  assert.equal(hasToolLookup(ctxWithoutGet), false);
+  assert.equal(hasVisibleMutationTool({ ctx: ctxWithoutGet }), true);
+});
+
+test('adaptPromptSection hides explain section for subagents and read-only steps', () => {
+  const ctx = fakeContext({
+    tools: {
+      get: (name: string, _scope: unknown, toolSet: ResolvedToolSet) =>
+        (toolSet as unknown as { allow?: string[] })?.allow?.includes(name)
+          ? { name }
+          : undefined,
+    },
+  });
+  const adapted = adaptPromptSection(ctx, EXPLAIN_SECTION);
+  assert.equal(typeof adapted.text, 'function');
+  const render = adapted.text as (context: AssembleContext) => string;
+
+  assert.equal(render({ scope: 's' } as unknown as AssembleContext), EXPLAIN_SECTION.text);
+  assert.equal(
+    render({
+      scope: 's',
+      agent: { session: { header: { origin: 'subagent' } } },
+    } as unknown as AssembleContext),
+    '',
+  );
+  assert.equal(
+    render({
+      scope: 's',
+      toolSet: { allow: [] },
+    } as unknown as AssembleContext),
+    '',
+  );
+  assert.equal(
+    render({
+      scope: 's',
+      toolSet: { allow: ['write'] },
+    } as unknown as AssembleContext),
+    EXPLAIN_SECTION.text,
+  );
+  assert.equal(isSubagent({ session: { header: { origin: 'subagent' } } }), true);
+  assert.equal(isSubagent({ session: { header: {} } }), false);
+  assert.equal(isSubagent(undefined), false);
+
+  const withoutGet = adaptPromptSection(fakeContext({ tools: {} }), EXPLAIN_SECTION);
+  const renderWithoutGet = withoutGet.text as (context: AssembleContext) => string;
+  assert.equal(
+    renderWithoutGet({ scope: 's', toolSet: { allow: [] } } as unknown as AssembleContext),
+    EXPLAIN_SECTION.text,
+  );
 });
 
 test('adaptPromptSection hides contract section only when step toolSet omits mutation tools', () => {

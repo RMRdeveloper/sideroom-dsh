@@ -8,25 +8,28 @@ function reviewFor(
     cwds = [cwd],
     files = [],
     degradedRules = [],
+    openNotes = [],
   }: {
     cwds?: string[];
     files?: string[];
     degradedRules?: string[];
+    openNotes?: Array<{ target: string; rules: string[] }>;
   } = {},
 ): {
   cwd: string;
   cwds: string[];
   files: string[];
   degradedRules: string[];
+  openNotes: Array<{ target: string; rules: string[] }>;
 } {
-  return { cwd, cwds, files, degradedRules };
+  return { cwd, cwds, files, degradedRules, openNotes };
 }
 
 test('a new turn clears loaded guides and the armed review', () => {
   const store = createRunStore();
   store.beginTurn('agent-1', 1);
   store.markLoaded('agent-1', 'contract');
-  store.armReview('agent-1', '/project');
+  store.armReview({ agentId: 'agent-1', cwd: '/project' });
   assert.equal(store.isLoaded('agent-1', 'contract'), true);
   assert.deepEqual(store.pendingReview('agent-1'), reviewFor('/project'));
 
@@ -39,7 +42,7 @@ test('the same turn keeps its loaded guides and review', () => {
   const store = createRunStore();
   store.beginTurn('agent-1', 1);
   store.markLoaded('agent-1', 'typescript');
-  store.armReview('agent-1', '/project');
+  store.armReview({ agentId: 'agent-1', cwd: '/project' });
   store.beginTurn('agent-1', 1);
   assert.equal(store.isLoaded('agent-1', 'typescript'), true);
   assert.deepEqual(store.pendingReview('agent-1'), reviewFor('/project'));
@@ -48,29 +51,41 @@ test('the same turn keeps its loaded guides and review', () => {
 test('a sent review is not offered again when reviewMaxPasses is 1', () => {
   const store = createRunStore();
   store.beginTurn('agent-1', 1);
-  store.armReview('agent-1', '/project');
+  store.armReview({ agentId: 'agent-1', cwd: '/project' });
   store.markReviewSent('agent-1');
   assert.equal(store.pendingReview('agent-1'), null);
 
-  store.armReview('agent-1', '/project');
+  store.armReview({ agentId: 'agent-1', cwd: '/project' });
   assert.equal(store.pendingReview('agent-1'), null);
 });
 
 test('a review can re-arm up to reviewMaxPasses within the same turn', () => {
   const store = createRunStore({ reviewMaxPasses: 2 });
   store.beginTurn('agent-1', 1);
-  store.armReview('agent-1', '/api', ['src/a.ts']);
+  store.armReview({
+    agentId: 'agent-1',
+    cwd: '/api',
+    files: ['src/a.ts'],
+  });
   store.markReviewSent('agent-1');
   assert.equal(store.pendingReview('agent-1'), null);
 
-  store.armReview('agent-1', '/web', ['src/b.ts']);
+  store.armReview({
+    agentId: 'agent-1',
+    cwd: '/web',
+    files: ['src/b.ts'],
+  });
   assert.deepEqual(
     store.pendingReview('agent-1'),
     reviewFor('/web', { files: ['src/b.ts'] }),
   );
   store.markReviewSent('agent-1');
 
-  store.armReview('agent-1', '/web', ['src/c.ts']);
+  store.armReview({
+    agentId: 'agent-1',
+    cwd: '/web',
+    files: ['src/c.ts'],
+  });
   assert.equal(store.pendingReview('agent-1'), null);
 });
 
@@ -101,8 +116,16 @@ test('turn regression clears guides regardless of TTL', () => {
 test('armReview accumulates multiple cwds, files and degraded rules in one turn', () => {
   const store = createRunStore();
   store.beginTurn('agent-1', 1);
-  store.armReview('agent-1', '/packages/api', ['src/a.ts', '']);
-  store.armReview('agent-1', '/packages/web', ['src/b.ts', 'src/a.ts']);
+  store.armReview({
+    agentId: 'agent-1',
+    cwd: '/packages/api',
+    files: ['src/a.ts', ''],
+  });
+  store.armReview({
+    agentId: 'agent-1',
+    cwd: '/packages/web',
+    files: ['src/b.ts', 'src/a.ts'],
+  });
   store.markDegraded('agent-1', 'explicit-any');
   assert.deepEqual(
     store.pendingReview('agent-1'),
@@ -117,7 +140,7 @@ test('armReview accumulates multiple cwds, files and degraded rules in one turn'
 test('a review armed in one turn does not leak into the next', () => {
   const store = createRunStore();
   store.beginTurn('agent-1', 1);
-  store.armReview('agent-1', '/project');
+  store.armReview({ agentId: 'agent-1', cwd: '/project' });
   store.beginTurn('agent-1', 2);
   assert.equal(store.pendingReview('agent-1'), null);
 });
@@ -133,7 +156,7 @@ test('different agents keep separate state', () => {
   store.beginTurn('first', 1);
   store.beginTurn('second', 1);
   store.markLoaded('first', 'contract');
-  store.armReview('first', '/first');
+  store.armReview({ agentId: 'first', cwd: '/first' });
   assert.equal(store.isLoaded('second', 'contract'), false);
   assert.equal(store.pendingReview('second'), null);
   assert.deepEqual(store.pendingReview('first'), reviewFor('/first'));
@@ -168,11 +191,11 @@ test('breakers are per agent and per rule and reset with the turn', () => {
 test('marking a review sent clears the stored cwd', () => {
   const store = createRunStore();
   store.beginTurn('agent-1', 1);
-  store.armReview('agent-1', '/project');
+  store.armReview({ agentId: 'agent-1', cwd: '/project' });
   store.markReviewSent('agent-1');
   assert.equal(store.pendingReview('agent-1'), null);
   store.beginTurn('agent-1', 2);
-  store.armReview('agent-1', '/other');
+  store.armReview({ agentId: 'agent-1', cwd: '/other' });
   assert.deepEqual(store.pendingReview('agent-1'), reviewFor('/other'));
 });
 
@@ -186,6 +209,73 @@ test('state is fresh before the first turn begins', () => {
 
 test('an armed review is offered before a turn begins', () => {
   const store = createRunStore();
-  store.armReview('agent-1', '/project');
+  store.armReview({ agentId: 'agent-1', cwd: '/project' });
   assert.deepEqual(store.pendingReview('agent-1'), reviewFor('/project'));
+});
+
+test('invalidateGuidelines clears loaded guides only for the named agent', () => {
+  const store = createRunStore({ guidelinesTtlTurns: 5 });
+  store.beginTurn('agent-1', 1);
+  store.beginTurn('agent-2', 1);
+  store.markLoaded('agent-1', 'contract');
+  store.markLoaded('agent-1', 'typescript');
+  store.markLoaded('agent-2', 'contract');
+
+  store.invalidateGuidelines('agent-1');
+  store.invalidateGuidelines('missing');
+  assert.equal(store.isLoaded('agent-1', 'contract'), false);
+  assert.equal(store.isLoaded('agent-1', 'typescript'), false);
+  assert.equal(store.isLoaded('agent-2', 'contract'), true);
+});
+
+test('openNotes track unresolved file notes and clear per file or after review', () => {
+  const store = createRunStore({ reviewMaxPasses: 2 });
+  store.beginTurn('agent-1', 1);
+  store.armReview({
+    agentId: 'agent-1',
+    cwd: '/repo',
+    files: ['src/a.ts', 'src/b.ts'],
+  });
+  store.recordOpenNotes({
+    agentId: 'agent-1',
+    target: 'src/a.ts',
+    rules: ['debug-artifacts'],
+  });
+  store.recordOpenNotes({
+    agentId: 'agent-1',
+    target: 'src/b.ts',
+    rules: ['commented-code'],
+  });
+  store.recordOpenNotes({
+    agentId: 'agent-1',
+    target: '',
+    rules: ['debug-artifacts'],
+  });
+  store.recordOpenNotes({
+    agentId: 'agent-1',
+    target: 'src/a.ts',
+    rules: [],
+  });
+  store.clearOpenNotes('agent-1', 'src/b.ts');
+
+  assert.deepEqual(
+    store.pendingReview('agent-1'),
+    reviewFor('/repo', {
+      files: ['src/a.ts', 'src/b.ts'],
+      openNotes: [{ target: 'src/a.ts', rules: ['debug-artifacts'] }],
+    }),
+  );
+
+  assert.equal(store.pendingReview('agent-1', 0), null);
+  store.markReviewSent('agent-1');
+  store.armReview({
+    agentId: 'agent-1',
+    cwd: '/repo',
+    files: ['src/a.ts'],
+  });
+  assert.equal(store.pendingReview('agent-1', 1), null);
+  assert.deepEqual(
+    store.pendingReview('agent-1', 2),
+    reviewFor('/repo', { files: ['src/a.ts'], openNotes: [] }),
+  );
 });

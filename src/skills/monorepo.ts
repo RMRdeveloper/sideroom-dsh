@@ -1,5 +1,5 @@
 import { readdir, readFile, lstat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type {
   SkillCandidate,
   SkillDefinition,
@@ -165,17 +165,23 @@ async function candidateFor(
     name,
     description,
     whenToUse: parsed.fields.whenToUse,
+    ...(parsed.metadata !== undefined ? { metadata: parsed.metadata } : {}),
     invocation: {
-      modelInvocable: !booleanField(
-        parsed.fields,
-        'disable-model-invocation',
-        false,
-      ),
-      userInvocable: booleanField(parsed.fields, 'user-invocable', true),
+      modelInvocable: !booleanField({
+        fields: parsed.fields,
+        key: 'disable-model-invocation',
+        fallback: false,
+      }),
+      userInvocable: booleanField({
+        fields: parsed.fields,
+        key: 'user-invocable',
+        fallback: true,
+      }),
     },
     source: 'custom',
     provider: PROVIDER_NAME,
     path: file,
+    resourceBase: { kind: 'directory', path: dirname(file) },
     rank,
     locator: { path: file, rank } satisfies Locator,
   };
@@ -233,8 +239,10 @@ export function createMonorepoProvider(
         name: candidate.name,
         description: candidate.description,
         whenToUse: candidate.whenToUse,
+        ...(parsed.metadata !== undefined ? { metadata: parsed.metadata } : {}),
         content: parsed.body.trim(),
         path: locator.path,
+        resourceBase: { kind: 'directory', path: dirname(locator.path) },
         source: candidate.source,
         invocation: candidate.invocation,
         provider: PROVIDER_NAME,

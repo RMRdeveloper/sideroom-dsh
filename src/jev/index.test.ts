@@ -1108,3 +1108,49 @@ test('repeated edits to the same file in one turn accumulate added lines and dro
   ]);
   assert.deepEqual(jev.notesFor(AGENT), []);
 });
+
+test('drain exits early when its abort signal fires', async () => {
+  const controller = new AbortController();
+  const jev = createJev({
+    settings: settings({ timeoutMs: 5_000 }),
+    resolveKey: () => Promise.resolve({ key: 'secret', origin: 'environment' }),
+    readText: () => Promise.resolve('const a = 1;\n'),
+    related: () => Promise.resolve({ files: [], partial: false }),
+    transport: () => new Promise(() => undefined),
+  });
+  jev.beginTurn(AGENT, 1);
+  observeMutation(jev, [{ path: APP, added: ['const a = 1;'] }]);
+  await completeCall(jev);
+  const start = Date.now();
+  setTimeout(() => controller.abort(), 15);
+  await jev.drain(5_000, controller.signal);
+  assert.ok(Date.now() - start < 1_000);
+  jev.cancel();
+});
+
+test('complete returns without awaiting slow related-source scans', async () => {
+  let releaseRelated: (() => void) | undefined;
+  const relatedGate = new Promise<void>((resolve) => {
+    releaseRelated = resolve;
+  });
+  const probe = transportReturning(
+    envelope({ 'would-reject': { noul: 0.95 }, 'fail-fast': { noul: 0.9 } }),
+  );
+  const jev = createJev(
+    optionsWith({
+      probe,
+      related: async () => {
+        await relatedGate;
+        return { files: [], partial: false };
+      },
+    }),
+  );
+  jev.beginTurn(AGENT, 1);
+  observeMutation(jev, [{ path: APP, added: ['x'] }]);
+  await completeCall(jev);
+  assert.equal(probe.requests.length, 0);
+  releaseRelated?.();
+  await jev.drain(200);
+  assert.equal(probe.requests.length, 1);
+  assert.equal(jev.notesFor(AGENT).length, 1);
+});

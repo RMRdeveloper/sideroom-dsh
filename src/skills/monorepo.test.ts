@@ -45,10 +45,10 @@ async function listed(
   providerValue: SkillProvider,
   cwd: string,
 ): Promise<SkillProviderObservation> {
-  const result = await providerValue.list({ cwd });
-  return isObservation(result)
-    ? result
-    : { candidates: result, complete: true };
+  const listed = await providerValue.list({ cwd });
+  return isObservation(listed)
+    ? listed
+    : { candidates: listed, complete: true };
 }
 
 const SKILL = (name: string, extra = ''): string =>
@@ -178,18 +178,31 @@ test('whenToUse and rank are reported', async () => {
   }
 });
 
-test('get returns the full skill definition', async () => {
+test('get returns the full skill definition with resourceBase and metadata', async () => {
   const root = await fixture({
-    'pkg/.dsh/skills/one.md': SKILL('one'),
+    'pkg/.dsh/skills/bundle/SKILL.md': SKILL(
+      'bundle',
+      'metadata:\n  author: Team\n',
+    ),
   });
   try {
     const [candidate] = (await listed(provider(), root)).candidates;
+    assert.deepEqual(candidate.resourceBase, {
+      kind: 'directory',
+      path: join(root, 'pkg/.dsh/skills/bundle'),
+    });
+    assert.deepEqual(candidate.metadata, { author: 'Team' });
     const definition = await provider().get(candidate, { cwd: root });
     assert.ok(definition !== undefined);
-    assert.equal(definition.name, 'one');
-    assert.equal(definition.description, 'Description of one');
-    assert.equal(definition.content, 'Body of one');
+    assert.equal(definition.name, 'bundle');
+    assert.equal(definition.description, 'Description of bundle');
+    assert.equal(definition.content, 'Body of bundle');
     assert.equal(definition.path, candidate.path);
+    assert.deepEqual(definition.resourceBase, {
+      kind: 'directory',
+      path: join(root, 'pkg/.dsh/skills/bundle'),
+    });
+    assert.deepEqual(definition.metadata, { author: 'Team' });
     assert.equal(definition.source, 'custom');
     assert.equal(definition.provider, 'sideroom-monorepo');
     assert.equal(definition.invocation.modelInvocable, true);
@@ -262,13 +275,13 @@ test('an aborted lookup returns an incomplete observation', async () => {
   try {
     const controller = new AbortController();
     controller.abort();
-    const result = await provider().list({
+    const listed = await provider().list({
       cwd: root,
       signal: controller.signal,
     });
-    const observation = isObservation(result)
-      ? result
-      : { candidates: result, complete: true };
+    const observation = isObservation(listed)
+      ? listed
+      : { candidates: listed, complete: true };
     assert.equal(observation.complete, false);
     assert.deepEqual(observation.candidates, []);
   } finally {

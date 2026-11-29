@@ -9,6 +9,15 @@ import {
 const NO_PREVIOUS = (): Promise<PreviousContent> =>
   Promise.resolve({ kind: 'absent' });
 
+function stripContext(
+  changes: Awaited<ReturnType<typeof changesOf>>,
+): Array<{ path: string; added: string[] }> | null {
+  if (changes === null) {
+    return null;
+  }
+  return changes.map(({ path, added }) => ({ path, added }));
+}
+
 test('a write diffs its content against the previous file', async () => {
   const changes = await changesOf({
     toolName: 'write',
@@ -16,7 +25,14 @@ test('a write diffs its content against the previous file', async () => {
     readPrevious: (): Promise<PreviousContent> =>
       Promise.resolve({ kind: 'text', text: 'a\n' }),
   });
-  assert.deepEqual(changes, [{ path: 'src/app.ts', added: ['b'] }]);
+  assert.deepEqual(changes, [
+    {
+      path: 'src/app.ts',
+      added: ['b'],
+      contextLines: ['a', 'b', ''],
+      addedIndices: [1],
+    },
+  ]);
 });
 
 test('a write to a new file treats every line as added', async () => {
@@ -25,7 +41,7 @@ test('a write to a new file treats every line as added', async () => {
     arguments: { file_path: 'src/app.ts', content: 'a\n\nb\n' },
     readPrevious: NO_PREVIOUS,
   });
-  assert.deepEqual(changes, [{ path: 'src/app.ts', added: ['a', 'b'] }]);
+  assert.deepEqual(stripContext(changes), [{ path: 'src/app.ts', added: ['a', 'b'] }]);
 });
 
 test('an edit compares its old and new text', async () => {
@@ -38,7 +54,9 @@ test('an edit compares its old and new text', async () => {
     },
     readPrevious: NO_PREVIOUS,
   });
-  assert.deepEqual(changes, [{ path: 'src/app.ts', added: ['const b = 2'] }]);
+  assert.deepEqual(stripContext(changes), [
+    { path: 'src/app.ts', added: ['const b = 2'] },
+  ]);
 });
 
 test('str_replace_editor create and insert add their new text', async () => {
@@ -51,7 +69,7 @@ test('str_replace_editor create and insert add their new text', async () => {
     },
     readPrevious: NO_PREVIOUS,
   });
-  assert.deepEqual(created, [{ path: 'src/new.ts', added: ['a', 'b'] }]);
+  assert.deepEqual(stripContext(created), [{ path: 'src/new.ts', added: ['a', 'b'] }]);
 
   const inserted = await changesOf({
     toolName: 'str_replace_editor',
@@ -63,7 +81,7 @@ test('str_replace_editor create and insert add their new text', async () => {
     },
     readPrevious: NO_PREVIOUS,
   });
-  assert.deepEqual(inserted, [{ path: 'src/app.ts', added: ['a', 'b'] }]);
+  assert.deepEqual(stripContext(inserted), [{ path: 'src/app.ts', added: ['a', 'b'] }]);
 });
 
 test('str_replace_editor str_replace diffs its old and new text', async () => {
@@ -77,7 +95,9 @@ test('str_replace_editor str_replace diffs its old and new text', async () => {
     },
     readPrevious: NO_PREVIOUS,
   });
-  assert.deepEqual(changes, [{ path: 'src/app.ts', added: ['const b = 2'] }]);
+  assert.deepEqual(stripContext(changes), [
+    { path: 'src/app.ts', added: ['const b = 2'] },
+  ]);
 });
 
 test('a read-only editor command is not a mutation', async () => {
@@ -96,6 +116,7 @@ test('apply_patch reports added, updated, deleted and moved files', async () => 
     '+export const added = 1',
     '*** Update File: src/app.ts',
     '@@',
+    ' const kept = 0',
     '-const old = 1',
     '+const next = 2',
     '*** Delete File: src/gone.ts',
@@ -110,13 +131,15 @@ test('apply_patch reports added, updated, deleted and moved files', async () => 
     arguments: { input: patch },
     readPrevious: NO_PREVIOUS,
   });
-  assert.deepEqual(changes, [
+  assert.deepEqual(stripContext(changes), [
     { path: 'src/new.ts', added: ['export const added = 1'] },
     { path: 'src/app.ts', added: ['const next = 2'] },
     { path: 'src/gone.ts', added: [] },
     { path: 'src/moved.ts', added: [] },
     { path: 'src/renamed.ts', added: ['const moved = 3'] },
   ]);
+  assert.deepEqual(changes?.[1]?.contextLines, ['const kept = 0', 'const next = 2']);
+  assert.deepEqual(changes?.[1]?.addedIndices, [1]);
 });
 
 test('an empty patch is not a mutation', async () => {
@@ -154,7 +177,7 @@ test('a write accepts the path argument and reports null without a target', asyn
     arguments: { path: 'src/app.ts', content: 'a' },
     readPrevious: NO_PREVIOUS,
   });
-  assert.deepEqual(changes, [{ path: 'src/app.ts', added: ['a'] }]);
+  assert.deepEqual(stripContext(changes), [{ path: 'src/app.ts', added: ['a'] }]);
 
   assert.equal(
     await changesOf({
@@ -180,7 +203,7 @@ test('an edit without a target is not inspected', async () => {
     arguments: { path: 'src/app.ts' },
     readPrevious: NO_PREVIOUS,
   });
-  assert.deepEqual(changes, [{ path: 'src/app.ts', added: [] }]);
+  assert.deepEqual(stripContext(changes), [{ path: 'src/app.ts', added: [] }]);
 });
 
 test('editor commands without a path or with an unknown command are ignored', async () => {
@@ -203,26 +226,30 @@ test('editor commands without a path or with an unknown command are ignored', as
 
 test('an editor create without text adds nothing', async () => {
   assert.deepEqual(
-    await changesOf({
-      toolName: 'str_replace_editor',
-      arguments: { command: 'create', path: 'src/new.ts' },
-      readPrevious: NO_PREVIOUS,
-    }),
+    stripContext(
+      await changesOf({
+        toolName: 'str_replace_editor',
+        arguments: { command: 'create', path: 'src/new.ts' },
+        readPrevious: NO_PREVIOUS,
+      }),
+    ),
     [{ path: 'src/new.ts', added: [] }],
   );
 });
 
 test('an editor str_replace without new text removes lines only', async () => {
   assert.deepEqual(
-    await changesOf({
-      toolName: 'str_replace_editor',
-      arguments: {
-        command: 'str_replace',
-        path: 'src/app.ts',
-        old_str: 'const a = 1',
-      },
-      readPrevious: NO_PREVIOUS,
-    }),
+    stripContext(
+      await changesOf({
+        toolName: 'str_replace_editor',
+        arguments: {
+          command: 'str_replace',
+          path: 'src/app.ts',
+          old_str: 'const a = 1',
+        },
+        readPrevious: NO_PREVIOUS,
+      }),
+    ),
     [{ path: 'src/app.ts', added: [] }],
   );
 });
@@ -240,7 +267,7 @@ test('quoted patch paths are unquoted', async () => {
     },
     readPrevious: NO_PREVIOUS,
   });
-  assert.deepEqual(changes, [
+  assert.deepEqual(stripContext(changes), [
     { path: 'src/quoted.ts', added: ['export const a = 1'] },
   ]);
 });
@@ -255,13 +282,15 @@ test('blank added patch lines and marker-only patches add nothing', async () => 
     null,
   );
   assert.deepEqual(
-    await changesOf({
-      toolName: 'apply_patch',
-      arguments: {
-        input: '*** Begin Patch\n*** Add File: src/a.ts\n+\n*** End Patch',
-      },
-      readPrevious: NO_PREVIOUS,
-    }),
+    stripContext(
+      await changesOf({
+        toolName: 'apply_patch',
+        arguments: {
+          input: '*** Begin Patch\n*** Add File: src/a.ts\n+\n*** End Patch',
+        },
+        readPrevious: NO_PREVIOUS,
+      }),
+    ),
     [{ path: 'src/a.ts', added: [] }],
   );
 });
@@ -280,7 +309,7 @@ test('a move records both the source and the destination', async () => {
     },
     readPrevious: NO_PREVIOUS,
   });
-  assert.deepEqual(changes, [
+  assert.deepEqual(stripContext(changes), [
     { path: 'src/source.ts', added: [] },
     { path: 'src/destination.ts', added: ['export const moved = 1'] },
   ]);

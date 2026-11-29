@@ -17,10 +17,13 @@ export interface RulesSettings extends RulePolicy {
   enabled: boolean;
 }
 
+export type SubagentReviewMode = 'off' | 'once' | 'inherit';
+
 export interface ReviewSettings {
   enabled: boolean;
   maxPasses: number;
   skipWhenVerified: boolean;
+  subagents: SubagentReviewMode;
 }
 
 export interface PromptSettings {
@@ -37,6 +40,8 @@ export interface SkillsSettings {
   packaged: boolean;
   monorepo: boolean;
   maxDepth: number;
+  include: string[];
+  exclude: string[];
 }
 
 export interface JevSettings {
@@ -82,13 +87,19 @@ const SECTION_KEYS = [
 
 type SectionKey = (typeof SECTION_KEYS)[number];
 
+const SUBAGENT_REVIEW_MODES: readonly SubagentReviewMode[] = [
+  'off',
+  'once',
+  'inherit',
+];
+
 const KNOWN_KEYS: Record<SectionKey, readonly string[]> = {
   guidelines: ['enabled', 'gateUnrecognized', 'ttlTurns'],
   rules: ['enabled', 'blocking', 'notes', 'degradeAfter', 'resetAfter'],
-  review: ['enabled', 'maxPasses', 'skipWhenVerified'],
+  review: ['enabled', 'maxPasses', 'skipWhenVerified', 'subagents'],
   prompt: ['contract', 'explain'],
   checks: ['enabled'],
-  skills: ['enabled', 'packaged', 'monorepo', 'maxDepth'],
+  skills: ['enabled', 'packaged', 'monorepo', 'maxDepth', 'include', 'exclude'],
   jev: [
     'enabled',
     'keyEnv',
@@ -129,6 +140,7 @@ export const DEFAULTS: SideroomConfig = {
     enabled: true,
     maxPasses: 2,
     skipWhenVerified: false,
+    subagents: 'once',
   },
   prompt: {
     contract: true,
@@ -142,6 +154,8 @@ export const DEFAULTS: SideroomConfig = {
     packaged: true,
     monorepo: true,
     maxDepth: 3,
+    include: [],
+    exclude: [],
   },
   jev: {
     enabled: false,
@@ -167,7 +181,12 @@ interface SectionReader {
   url(key: string, fallback: string): string;
   ratio(key: string, fallback: number): number;
   positive(key: string, fallback: number): number;
+  choice<T extends string>(
+    key: string,
+    options: { allowed: readonly T[]; fallback: T },
+  ): T;
   ruleIds(key: string, fallback: RuleId[]): RuleId[];
+  names(key: string, fallback: string[]): string[];
   unknown(known: readonly string[]): string[];
 }
 
@@ -305,6 +324,22 @@ function readerFor(
       return candidate;
     },
 
+    choice<T extends string>(
+      name: string,
+      { allowed, fallback }: { allowed: readonly T[]; fallback: T },
+    ): T {
+      const candidate = section[name];
+      if (candidate === undefined) {
+        return fallback;
+      }
+      if (typeof candidate !== 'string' || !allowed.includes(candidate as T)) {
+        throw new Error(
+          `sideroom-dsh: ${path}.${name} must be one of: ${allowed.join(', ')}`,
+        );
+      }
+      return candidate as T;
+    },
+
     ruleIds(name: string, fallback: RuleId[]): RuleId[] {
       const candidate = section[name];
       if (candidate === undefined) {
@@ -327,6 +362,28 @@ function readerFor(
         );
       }
       return candidate as RuleId[];
+    },
+
+    names(name: string, fallback: string[]): string[] {
+      const candidate = section[name];
+      if (candidate === undefined) {
+        return [...fallback];
+      }
+      if (!Array.isArray(candidate)) {
+        throw new Error(
+          `sideroom-dsh: ${path}.${name} must be a list of non-empty strings`,
+        );
+      }
+      const normalized: string[] = [];
+      for (const entry of candidate) {
+        if (typeof entry !== 'string' || entry.trim() === '') {
+          throw new Error(
+            `sideroom-dsh: ${path}.${name} must be a list of non-empty strings`,
+          );
+        }
+        normalized.push(entry.trim());
+      }
+      return normalized;
     },
 
     unknown(known: readonly string[]): string[] {
@@ -385,6 +442,10 @@ export function normalizeConfig(config: unknown): NormalizedConfig {
         'skipWhenVerified',
         DEFAULTS.review.skipWhenVerified,
       ),
+      subagents: review.choice('subagents', {
+        allowed: SUBAGENT_REVIEW_MODES,
+        fallback: DEFAULTS.review.subagents,
+      }),
     },
     prompt: {
       contract: prompt.flag('contract', DEFAULTS.prompt.contract),
@@ -398,6 +459,8 @@ export function normalizeConfig(config: unknown): NormalizedConfig {
       packaged: skills.flag('packaged', DEFAULTS.skills.packaged),
       monorepo: skills.flag('monorepo', DEFAULTS.skills.monorepo),
       maxDepth: skills.count('maxDepth', DEFAULTS.skills.maxDepth),
+      include: skills.names('include', DEFAULTS.skills.include),
+      exclude: skills.names('exclude', DEFAULTS.skills.exclude),
     },
     jev: {
       enabled: jev.flag('enabled', DEFAULTS.jev.enabled),
@@ -429,6 +492,14 @@ export function normalizeConfig(config: unknown): NormalizedConfig {
     if (settings.rules.notes.includes(rule)) {
       warnings.push(
         `rule "${rule}" is configured as both blocking and a note; blocking wins`,
+      );
+    }
+  }
+
+  for (const skill of settings.skills.include) {
+    if (settings.skills.exclude.includes(skill)) {
+      warnings.push(
+        `skill "${skill}" is configured in both skills.include and skills.exclude; exclude wins`,
       );
     }
   }

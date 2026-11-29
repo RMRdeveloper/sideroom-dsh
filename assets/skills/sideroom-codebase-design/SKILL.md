@@ -1,6 +1,7 @@
 ---
 name: sideroom-codebase-design
 description: Shared vocabulary for designing deep modules. Use when a module's interface, depth, seam or testability is the question.
+whenToUse: Use when designing or restructuring a chosen module's interface, depth, seam, or test surface. Do not use to scan a repository for refactoring candidates first (use sideroom-improve-architecture).
 license: MIT
 metadata:
   author: RMRdeveloper

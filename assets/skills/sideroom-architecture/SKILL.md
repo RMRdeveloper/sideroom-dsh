@@ -1,6 +1,7 @@
 ---
 name: sideroom-architecture
-description: Resolve an architectural choice before code: boundaries, data ownership, contracts, failure, operations, cost. Use when a change forces one the repository has not settled.
+description: "Resolve an architectural choice before code: boundaries, data ownership, contracts, failure, operations, cost. Use when a change forces one the repository has not settled."
+whenToUse: Use when a change introduces or alters module boundaries, data ownership, integration contracts, failure behavior, operations, or lock-in. Do not use for general product scoping (use sideroom-grill) or scanning existing code for refactoring candidates (use sideroom-improve-architecture).
 license: MIT
 metadata:
   author: RMRdeveloper
@@ -36,6 +37,7 @@ dimension the change does not touch is not asked.
 | Integration | Synchronous or asynchronous, backward compatibility, version window |
 | Quality attributes | Expected latency and volume, availability target — in figures |
 | Failure | What degrades, what retries, what must be idempotent |
+| Security and privacy | Trust boundaries, authn/authz, sensitive data, secrets, external exposure |
 | Operations | How it deploys, how it rolls back, which signal warns it is going wrong |
 | Cost and lock-in | Operating cost, the cost of leaving the provider or dependency |
 | Ownership | Who maintains it, who responds when it breaks |
@@ -53,6 +55,13 @@ with an explicit **out of scope**. Ask for a figure that could flip the choice b
 recommending one.
 
 One open architectural dimension blocks implementation.
+
+Before handing off to a plan or implementation, verify that the settled design:
+- Extends existing modules where they already own the responsibility instead of
+  duplicating them.
+- Justifies any new single-caller abstraction by a real contract, compatibility need,
+  or testability seam.
+- Names a concrete verification step for every changed behavior or constraint.
 
 ## Record
 

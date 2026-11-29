@@ -155,6 +155,18 @@ test('invalid package.json fails fast', async () => {
   );
 });
 
+test('invalid composer.json fails fast', async () => {
+  await withFixture(
+    { 'composer.json': '{not json' },
+    async (directory) => {
+      await assert.rejects(
+        () => detectCheckCommand(directory),
+        /invalid composer.json/,
+      );
+    },
+  );
+});
+
 test('go.mod selects the Go check', async () => {
   await withFixture({ 'go.mod': 'module example' }, async (directory) => {
     assert.deepEqual(await detectCheckCommand(directory), {
@@ -220,6 +232,12 @@ test('command matching collapses only horizontal whitespace', () => {
   assert.equal(commandMatches('', ''), true);
   assert.equal(commandMatches('', 'pnpm check'), false);
   assert.equal(commandMatches('npm test', 'npm run test'), true);
+  assert.equal(commandMatches('bun test', 'bun run test'), true);
+  assert.equal(commandMatches('pytest', 'pytest -q'), true);
+  assert.equal(commandMatches('uv run pytest', 'pytest -q'), true);
+  assert.equal(commandMatches('uv run pytest -q', 'pytest -q'), true);
+  assert.equal(commandMatches('poetry run pytest', 'pytest -q'), true);
+  assert.equal(commandMatches('poetry run pytest -q', 'pytest -q'), true);
   assert.equal(commandMatches('pnpm run check', 'pnpm check'), true);
   assert.equal(commandMatches('yarn run check', 'yarn check'), true);
 });

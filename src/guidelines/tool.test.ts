@@ -3,13 +3,18 @@ import { test } from 'node:test';
 import {
   createGuidelinesTool,
   GUIDELINES_TOOL_NAME,
+  LOCAL_GUIDELINES_PATH,
+  LOCAL_LANGUAGES_DIR,
+  type LocalGuideReader,
 } from '@/guidelines/tool.js';
 import { createRunStore } from '@/state/store.js';
 
 function setup({
   withAddendum = false,
+  readLocalGuide,
 }: {
   withAddendum?: boolean;
+  readLocalGuide?: LocalGuideReader;
 } = {}): {
   definition: ReturnType<typeof createGuidelinesTool>;
   calls: string[];
@@ -35,7 +40,7 @@ function setup({
   const store = createRunStore();
   store.beginTurn('agent-1', 1);
   return {
-    definition: createGuidelinesTool({ guides, store }),
+    definition: createGuidelinesTool({ guides, store, readLocalGuide }),
     calls,
     addendumCalls,
     store,
@@ -70,6 +75,11 @@ test('the tool schema accepts path or paths', () => {
         description:
           'Optional list of target file paths to load multiple language guides in one call.',
       },
+      force: {
+        type: 'boolean',
+        description:
+          'Optional flag to force reloading the full contract and language guides even if already active.',
+      },
     },
   });
   assert.deepEqual(definition.output?.schema, {
@@ -86,11 +96,11 @@ test('the tool schema accepts path or paths', () => {
 
 test('execute trims the path and marks both slots for the agent', async () => {
   const { definition, calls, store } = setup();
-  const result = await definition.execute(
+  const resolution = await definition.execute(
     { path: '  src/app.ts  ' },
     { agent: { id: 'agent-1' } } as never,
   );
-  assert.deepEqual(result, {
+  assert.deepEqual(resolution, {
     language: 'typescript',
     languages: ['typescript'],
     content: 'content:typescript',
@@ -104,11 +114,11 @@ test('execute loads multiple unique languages in one call without duplicating th
   const { definition, calls, addendumCalls, store } = setup({
     withAddendum: true,
   });
-  const result = await definition.execute(
+  const resolution = await definition.execute(
     { paths: ['src/app.ts', 'src/other.ts', 'scripts/run.py'] },
     { agent: { id: 'agent-1' } } as never,
   );
-  assert.deepEqual(result, {
+  assert.deepEqual(resolution, {
     language: 'typescript',
     languages: ['typescript', 'python'],
     content: 'content:typescript\n\n---\n\naddendum:python',
@@ -150,11 +160,11 @@ test('execute loads only the missing language addendum when contract is already 
 
 test('execute returns the shared contract for an unknown language', async () => {
   const { definition, calls, store } = setup();
-  const result = await definition.execute(
+  const resolution = await definition.execute(
     { path: 'notes.md' },
     { agent: { id: 'agent-1' } } as never,
   );
-  assert.deepEqual(result, {
+  assert.deepEqual(resolution, {
     language: 'general',
     languages: ['general'],
     content: 'content:general',
@@ -165,8 +175,8 @@ test('execute returns the shared contract for an unknown language', async () => 
 
 test('execute does not mark slots without an agent', async () => {
   const { definition, store } = setup();
-  const result = await definition.execute({ path: 'src/app.ts' }, {} as never);
-  assert.deepEqual(result, {
+  const resolution = await definition.execute({ path: 'src/app.ts' }, {} as never);
+  assert.deepEqual(resolution, {
     language: 'typescript',
     languages: ['typescript'],
     content: 'content:typescript',
@@ -176,8 +186,8 @@ test('execute does not mark slots without an agent', async () => {
 
 test('execute tolerates a missing path', async () => {
   const { definition, calls } = setup();
-  const result = await definition.execute({}, { agent: { id: 'agent-1' } } as never);
-  assert.deepEqual(result, {
+  const resolution = await definition.execute({}, { agent: { id: 'agent-1' } } as never);
+  assert.deepEqual(resolution, {
     language: 'general',
     languages: ['general'],
     content: 'content:general',
@@ -222,4 +232,109 @@ test('presentCall describes single and multi-path reads', () => {
 test('the guidelines tool opts into parallel execution', () => {
   const { definition } = setup();
   assert.equal(definition.isConcurrencySafe?.({ path: 'src/app.ts' }), true);
+});
+
+test('execute appends project-local contract and language guides when present', async () => {
+  const localFiles: Record<string, string> = {
+    [LOCAL_GUIDELINES_PATH]: '  Keep domain modules pure.  ',
+    [`${LOCAL_LANGUAGES_DIR}/typescript.md`]: '  Use @/* aliases.  ',
+    [`${LOCAL_LANGUAGES_DIR}/php-laravel.md`]: '  Use Form Requests.  ',
+  };
+  const requested: string[] = [];
+  const { definition } = setup({
+    withAddendum: true,
+    readLocalGuide: ({ relativePath }) => {
+      requested.push(relativePath);
+      return Promise.resolve(localFiles[relativePath]);
+    },
+  });
+
+  const first = (await definition.execute(
+    { path: 'src/app.ts' },
+    { agent: { id: 'agent-1' } } as never,
+  )) as { content: string };
+  assert.equal(
+    first.content,
+    [
+      'content:typescript',
+      '## Project guidelines\n\nKeep domain modules pure.',
+      '## Project typescript guidelines\n\nUse @/* aliases.',
+    ].join('\n\n---\n\n'),
+  );
+
+  const second = (await definition.execute(
+    { path: 'app/Order.php' },
+    { agent: { id: 'agent-1' } } as never,
+  )) as { content: string };
+  assert.equal(
+    second.content,
+    [
+      'addendum:php',
+      '## Project php guidelines\n\nUse Form Requests.',
+    ].join('\n\n---\n\n'),
+  );
+  assert.deepEqual(requested, [
+    LOCAL_GUIDELINES_PATH,
+    `${LOCAL_LANGUAGES_DIR}/typescript.md`,
+    `${LOCAL_LANGUAGES_DIR}/php-laravel.md`,
+  ]);
+});
+
+test('execute ignores blank or missing project-local guides and unknown languages', async () => {
+  const requested: string[] = [];
+  const { definition } = setup({
+    withAddendum: true,
+    readLocalGuide: ({ relativePath }) => {
+      requested.push(relativePath);
+      return Promise.resolve('   \n  ');
+    },
+  });
+  const resolution = (await definition.execute(
+    { path: 'notes.md' },
+    { agent: { id: 'agent-1' } } as never,
+  )) as { content: string };
+  assert.equal(resolution.content, 'content:general');
+  assert.deepEqual(requested, [LOCAL_GUIDELINES_PATH]);
+});
+
+test('parallel guidelines calls for one agent do not duplicate the contract', async () => {
+  let releaseFirst: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  const { definition } = setup({
+    withAddendum: true,
+    readLocalGuide: async ({ relativePath }) => {
+      if (relativePath === LOCAL_GUIDELINES_PATH) {
+        await gate;
+      }
+      return undefined;
+    },
+  });
+  const firstPromise = definition.execute(
+    { path: 'src/app.ts' },
+    { agent: { id: 'agent-1' } } as never,
+  ) as Promise<{ content: string }>;
+  const secondPromise = definition.execute(
+    { path: 'scripts/run.py' },
+    { agent: { id: 'agent-1' } } as never,
+  ) as Promise<{ content: string }>;
+  releaseFirst?.();
+  const [first, second] = await Promise.all([firstPromise, secondPromise]);
+  assert.equal(first.content, 'content:typescript');
+  assert.equal(second.content, 'addendum:python');
+});
+
+test('force reloads the full contract and language guide even when already active', async () => {
+  const { definition, calls } = setup({ withAddendum: true });
+  await definition.execute(
+    { path: 'src/app.ts' },
+    { agent: { id: 'agent-1' } } as never,
+  );
+  const reloaded = (await definition.execute(
+    { path: 'src/app.ts', force: true },
+    { agent: { id: 'agent-1' } } as never,
+  )) as { content: string };
+  assert.equal(reloaded.content, 'content:typescript');
+  assert.deepEqual(calls, ['typescript', 'typescript']);
 });

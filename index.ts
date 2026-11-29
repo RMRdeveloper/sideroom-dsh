@@ -18,6 +18,8 @@ import {
   credentialsLookup,
   DSH_SERVICE,
   fileSystemPort,
+  hasToolLookup,
+  hasVisibleMutationTool,
   PLUGIN_NAME,
   warningSinkOf,
   type CommandsService,
@@ -96,8 +98,30 @@ export function apply(ctx: Context, config: unknown): Promise<void> {
     warn,
   });
 
+  const registerOptions = hasToolLookup(ctx)
+    ? {
+        when: ({ agent }: { agent: unknown }): boolean =>
+          hasVisibleMutationTool({ ctx, scope: agent }),
+      }
+    : undefined;
+
   ctx.effect(() => coordinator.dispose);
-  ctx.effect(() => ctx.tools.register(createGuidelinesTool({ guides, store })));
+  ctx.effect(() =>
+    ctx.tools.register(
+      createGuidelinesTool({
+        guides,
+        store,
+        readLocalGuide: ({ relativePath, exec }) =>
+          readFileText({
+            ctx,
+            cwd: workingDirectoryOf(ctx, exec),
+            filePath: relativePath,
+            signal: exec.signal,
+          }),
+      }),
+      registerOptions,
+    ),
+  );
 
   for (const section of promptSections(settings.prompt)) {
     ctx.effect(() => ctx.systemPrompt.section(adaptPromptSection(ctx, section)));
@@ -106,16 +130,61 @@ export function apply(ctx: Context, config: unknown): Promise<void> {
   registerSkills();
   registerCommand();
 
+  ctx.on('agent/created', (payload) => {
+    if (
+      payload.source === 'compact'
+      || payload.source === 'clear'
+      || payload.source === 'resume'
+    ) {
+      coordinator.invalidateGuidelines(String(payload.agent.id));
+    }
+    return undefined;
+  });
+
+  ctx.on('session/event', (session, event) => {
+    const eventType = (event as { type?: unknown }).type;
+    const surfaceOp = (event as { surfaceOp?: unknown }).surfaceOp;
+    const isSurfaceReplace
+      = typeof surfaceOp === 'object'
+        && surfaceOp !== null
+        && (surfaceOp as { op?: unknown }).op === 'replace';
+    if (
+      isSurfaceReplace
+      || eventType === 'compaction/summary'
+      || eventType === 'compaction/end'
+    ) {
+      coordinator.invalidateGuidelines(String(session.id));
+    }
+  });
+
   ctx.on('agent/disposed', (payload) => {
     coordinator.disposeAgent(String(payload.agent.id));
   });
 
   ctx.on('agent/pre-step', (payload, next) => {
-    coordinator.beginStep({
-      agentId: payload?.agent === undefined ? undefined : String(payload.agent.id),
-      turn: payload?.turn ?? -1,
-    });
-    return next();
+    const start = (): void => {
+      coordinator.beginStep({
+        agentId: payload?.agent === undefined ? undefined : String(payload.agent.id),
+        turn: payload?.turn ?? -1,
+      });
+    };
+    const decision = next();
+    if (
+      decision !== null
+      && typeof decision === 'object'
+      && 'then' in decision
+    ) {
+      return Promise.resolve(decision).then((resolved) => {
+        if ((resolved as { kind?: unknown } | undefined)?.kind !== 'reject') {
+          start();
+        }
+        return resolved;
+      });
+    }
+    if ((decision as { kind?: unknown } | undefined)?.kind !== 'reject') {
+      start();
+    }
+    return decision;
   });
 
   ctx.on(
@@ -128,10 +197,14 @@ export function apply(ctx: Context, config: unknown): Promise<void> {
     'tools/post-execute',
     async (
       exec,
-      result: Readonly<ToolExecutionResult>,
+      executionResult: Readonly<ToolExecutionResult>,
       next,
     ): Promise<PostToolDecision> =>
-      coordinator.afterTool({ exec, result, decision: await next() }),
+      coordinator.afterTool({
+        exec,
+        result: executionResult,
+        decision: await next(),
+      }),
   );
 
   ctx.on('agent/turn-stopping', (payload): Promise<void> =>
@@ -155,7 +228,15 @@ export function apply(ctx: Context, config: unknown): Promise<void> {
         return;
       }
       if (settings.skills.packaged) {
+        const include = settings.skills.include;
+        const exclude = new Set(settings.skills.exclude);
         for (const skill of createSkillCatalog(PACKAGE_ROOT)) {
+          if (include.length > 0 && !include.includes(skill.name)) {
+            continue;
+          }
+          if (exclude.has(skill.name)) {
+            continue;
+          }
           skillsContext.effect(() => skills.register(skill));
         }
       }

@@ -198,6 +198,36 @@ test('only the first option is treated as recommended', () => {
   );
 });
 
+test('localized and case-insensitive recommendation markers are recognized on the first option only', () => {
+  const spanish = readQuestionnaire({
+    questions: [
+      {
+        id: 'q1',
+        question: '¿Qué enfoque elegimos?',
+        options: [
+          { label: 'Integrar en grill (Recomendado)', description: 'Menos ruido.' },
+          { label: 'Skill separada (recomendado)' },
+        ],
+      },
+    ],
+  });
+  assert.deepEqual(
+    spanish?.[0]?.options.map((option) => option.recommended),
+    [true, false],
+  );
+
+  const lowercase = readQuestionnaire({
+    questions: [
+      {
+        id: 'q2',
+        question: 'Approach?',
+        options: [{ label: 'Compact (recommended)' }],
+      },
+    ],
+  });
+  assert.equal(lowercase?.[0]?.options[0]?.recommended, true);
+});
+
 test('one question with options enables the option rules for the batch', () => {
   const request = buildQuestionnaireRequestBody({
     questions: [

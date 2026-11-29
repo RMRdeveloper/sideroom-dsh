@@ -3,6 +3,11 @@ import {
   detectCheckCommand,
   type CheckCommand,
 } from '@/checks/detect.js';
+import type {
+  CheckOutcomeStatus,
+  CheckVerdict,
+  ShellResultOutcome,
+} from '@/checks/status.js';
 
 export interface CheckStatus {
   command: string | null;
@@ -11,7 +16,7 @@ export interface CheckStatus {
 
 export interface CheckOutcome {
   command: string | null;
-  status: 'passed' | 'failed' | 'unknown';
+  status: CheckOutcomeStatus;
 }
 
 export interface ShellStart {
@@ -26,7 +31,8 @@ export interface ShellObservation {
   agentId: string;
   callId: string;
   cwd: string;
-  succeeded: boolean;
+  succeeded?: boolean;
+  outcome?: ShellResultOutcome;
 }
 
 export interface CheckRefreshInput {
@@ -48,9 +54,10 @@ export interface CheckTracker {
 
 interface DirectoryCheck {
   command: string | null;
+  commandStale: boolean;
   green: boolean;
   version: number;
-  outcome: 'passed' | 'failed' | undefined;
+  outcome: CheckVerdict | undefined;
 }
 
 interface StartedCheck {
@@ -73,7 +80,13 @@ export function createCheckTracker(): CheckTracker {
     }
     let state = byDirectory.get(cwd);
     if (state === undefined) {
-      state = { command: null, green: false, version: 0, outcome: undefined };
+      state = {
+        command: null,
+        commandStale: false,
+        green: false,
+        version: 0,
+        outcome: undefined,
+      };
       byDirectory.set(cwd, state);
     }
     return state;
@@ -122,6 +135,7 @@ export function createCheckTracker(): CheckTracker {
     }
     const state = directoryFor(agentId, cwd);
     state.command = detected.command;
+    state.commandStale = false;
     started.set(callId, { agentId, cwd, version: state.version });
   }
 
@@ -130,6 +144,7 @@ export function createCheckTracker(): CheckTracker {
     state.green = false;
     state.outcome = undefined;
     state.version += 1;
+    state.commandStale = true;
     commands.delete(cwd);
   }
 
@@ -138,6 +153,7 @@ export function createCheckTracker(): CheckTracker {
     callId,
     cwd,
     succeeded,
+    outcome,
   }: ShellObservation): void {
     const record = started.get(callId);
     if (record === undefined) {
@@ -151,8 +167,12 @@ export function createCheckTracker(): CheckTracker {
     if (record.version !== state.version) {
       return;
     }
-    state.green = succeeded;
-    state.outcome = succeeded ? 'passed' : 'failed';
+    if (outcome === 'pending') {
+      return;
+    }
+    const passed = outcome !== undefined ? outcome === 'passed' : succeeded === true;
+    state.green = passed;
+    state.outcome = passed ? 'passed' : 'failed';
   }
 
   async function refresh({
@@ -164,14 +184,15 @@ export function createCheckTracker(): CheckTracker {
       return;
     }
     const state = directoryFor(agentId, cwd);
-    if (state.command !== null) {
+    if (state.command !== null && !state.commandStale) {
       return;
     }
     const detected = await commandFor(cwd);
-    if (isAborted(signal) || detected === null) {
+    if (isAborted(signal)) {
       return;
     }
-    state.command = detected.command;
+    state.command = detected?.command ?? null;
+    state.commandStale = false;
   }
 
   function statusOf(agentId: string, cwd: string): CheckStatus {

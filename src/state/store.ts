@@ -5,11 +5,17 @@ export interface RuleCounter {
   clean: number;
 }
 
+export interface OpenNotesEntry {
+  target: string;
+  rules: RuleId[];
+}
+
 export interface PendingReview {
   cwd: string;
   cwds: string[];
   files: string[];
   degradedRules: RuleId[];
+  openNotes: OpenNotesEntry[];
 }
 
 export interface RunStoreOptions {
@@ -26,16 +32,32 @@ export interface RunRecord {
   reviewCwds: Set<string>;
   changedFiles: Set<string>;
   degradedRules: Set<RuleId>;
+  openNotes: Map<string, Set<RuleId>>;
   breakers: Map<string, RuleCounter>;
+}
+
+export interface ArmReviewInput {
+  agentId: string;
+  cwd: string;
+  files?: readonly string[];
+}
+
+export interface RecordOpenNotesInput {
+  agentId: string;
+  target: string;
+  rules: readonly RuleId[];
 }
 
 export interface RunStore {
   beginTurn(agentId: string, turn: number): void;
   markLoaded(agentId: string, slot: string): void;
   isLoaded(agentId: string, slot: string): boolean;
-  armReview(agentId: string, cwd: string, files?: readonly string[]): void;
+  invalidateGuidelines(agentId: string): void;
+  armReview(input: ArmReviewInput): void;
   markDegraded(agentId: string, rule: RuleId): void;
-  pendingReview(agentId: string): PendingReview | null;
+  recordOpenNotes(input: RecordOpenNotesInput): void;
+  clearOpenNotes(agentId: string, target: string): void;
+  pendingReview(agentId: string, maxPassesOverride?: number): PendingReview | null;
   markReviewSent(agentId: string): void;
   breaker(agentId: string, rule: string): RuleCounter;
   forgetAgent(agentId: string): void;
@@ -59,6 +81,7 @@ export function createRunStore({
         reviewCwds: new Set(),
         changedFiles: new Set(),
         degradedRules: new Set(),
+        openNotes: new Map(),
         breakers: new Map(),
       };
       runs.set(agentId, run);
@@ -83,6 +106,7 @@ export function createRunStore({
     run.reviewCwds.clear();
     run.changedFiles.clear();
     run.degradedRules.clear();
+    run.openNotes.clear();
     run.breakers.clear();
   }
 
@@ -95,11 +119,14 @@ export function createRunStore({
     return runFor(agentId).loaded.has(slot);
   }
 
-  function armReview(
-    agentId: string,
-    cwd: string,
-    files: readonly string[] = [],
-  ): void {
+  function invalidateGuidelines(agentId: string): void {
+    const run = runs.get(agentId);
+    if (run !== undefined) {
+      run.loaded.clear();
+    }
+  }
+
+  function armReview({ agentId, cwd, files = [] }: ArmReviewInput): void {
     const run = runFor(agentId);
     if (run.reviewPasses >= reviewMaxPasses) {
       return;
@@ -118,20 +145,54 @@ export function createRunStore({
     runFor(agentId).degradedRules.add(rule);
   }
 
-  function pendingReview(agentId: string): PendingReview | null {
+  function recordOpenNotes({
+    agentId,
+    target,
+    rules,
+  }: RecordOpenNotesInput): void {
+    if (target === '' || rules.length === 0) {
+      return;
+    }
     const run = runFor(agentId);
+    let existing = run.openNotes.get(target);
+    if (existing === undefined) {
+      existing = new Set();
+      run.openNotes.set(target, existing);
+    }
+    for (const rule of rules) {
+      existing.add(rule);
+    }
+  }
+
+  function clearOpenNotes(agentId: string, target: string): void {
+    runs.get(agentId)?.openNotes.delete(target);
+  }
+
+  function pendingReview(
+    agentId: string,
+    maxPassesOverride?: number,
+  ): PendingReview | null {
+    const run = runFor(agentId);
+    const limit = maxPassesOverride ?? reviewMaxPasses;
     if (
       !run.reviewArmed
-      || run.reviewPasses >= reviewMaxPasses
+      || run.reviewPasses >= limit
       || run.reviewCwd === null
     ) {
       return null;
+    }
+    const openNotes: OpenNotesEntry[] = [];
+    for (const [target, rules] of run.openNotes) {
+      if (rules.size > 0) {
+        openNotes.push({ target, rules: [...rules] });
+      }
     }
     return {
       cwd: run.reviewCwd,
       cwds: [...run.reviewCwds],
       files: [...run.changedFiles],
       degradedRules: [...run.degradedRules],
+      openNotes,
     };
   }
 
@@ -143,6 +204,7 @@ export function createRunStore({
     run.reviewCwds.clear();
     run.changedFiles.clear();
     run.degradedRules.clear();
+    run.openNotes.clear();
   }
 
   function breaker(agentId: string, rule: string): RuleCounter {
@@ -163,8 +225,11 @@ export function createRunStore({
     beginTurn,
     markLoaded,
     isLoaded,
+    invalidateGuidelines,
     armReview,
     markDegraded,
+    recordOpenNotes,
+    clearOpenNotes,
     pendingReview,
     markReviewSent,
     breaker,

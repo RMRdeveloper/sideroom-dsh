@@ -1,6 +1,7 @@
 ---
 name: sideroom-improve-architecture
 description: Scan a codebase for deepening opportunities and present them as candidates. Use when the codebase itself resists change.
+whenToUse: User-invoked audit when a codebase resists change and needs a prioritized list of deepening candidates before designing any interface. Do not use when the target module is already chosen (use sideroom-codebase-design).
 disable-model-invocation: true
 license: MIT
 metadata:
@@ -65,7 +66,7 @@ and removing temporary compatibility only when it is safe.
 
 Decisions that settle during the design stay with their owner: glossary terms and ADRs
 through `sideroom-domain-modeling`, open product behavior through `sideroom-grill`, and
-`sideroom-guidelines` before any edit. When the user asks to implement the improvement,
+`sideroom_guidelines` before any edit. When the user asks to implement the improvement,
 that is an ordinary change and follows the same route.
 
 ## Output

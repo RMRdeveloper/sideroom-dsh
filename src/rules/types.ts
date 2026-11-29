@@ -30,6 +30,7 @@ export interface RulePolicy {
 export interface CheckContext {
   lines: string[];
   language: string;
+  addedIndices?: readonly number[];
 }
 
 export const RULES: Record<RuleId, RuleMeta> = {

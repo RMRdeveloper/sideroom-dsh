@@ -12,8 +12,10 @@ Show it, then start the sub-agents; the user reads while they work.
 
 ## Spawn
 
-Three or more sub-agents in parallel, each with its own brief (paths, coupling,
-dependency category, what sits behind the seam) and a different constraint:
+When the harness exposes sub-agents, run three or more in parallel, each with its own
+brief (paths, coupling, dependency category, what sits behind the seam) and a different
+constraint. When sub-agents are unavailable or unnecessary for the scope, run the same
+three constrained passes yourself sequentially before comparing them:
 
 - Minimize the interface: one to three entry points, with the most leverage each.
 - Maximize flexibility: many use cases and room to extend.

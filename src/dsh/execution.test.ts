@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Context } from '@deepseek-ai/cordis';
-import type { ToolExecution } from '@deepseek-ai/dsh-tools';
+import type {
+  ToolExecution,
+  ToolExecutionResult,
+} from '@deepseek-ai/dsh-tools';
 import {
+  isPlanApprovedResult,
+  isPlanRevisionResult,
   mutationInspectionOf,
   readFileText,
+  shellOutcomeOf,
+  shellWorkingDirectoryOf,
   tryReadPreviousText,
   tryWorkingDirectory,
   workingDirectoryOf,
@@ -239,7 +246,14 @@ test('a write inspection reports its path and added lines', async () => {
   );
   assert.deepEqual(inspection, {
     toolName: 'write',
-    changes: [{ path: 'src/app.ts', added: ['next'] }],
+    changes: [
+      {
+        path: 'src/app.ts',
+        added: ['next'],
+        contextLines: ['next', ''],
+        addedIndices: [0],
+      },
+    ],
     callId: 'call-1',
     agentId: 'agent-1',
   });
@@ -255,7 +269,12 @@ test('a write inspection subtracts the previous file', async () => {
   });
   const inspection = await mutationInspectionOf(context, execWith());
   assert.deepEqual(inspection?.changes, [
-    { path: 'src/app.ts', added: ['next'] },
+    {
+      path: 'src/app.ts',
+      added: ['next'],
+      contextLines: ['next', ''],
+      addedIndices: [0],
+    },
   ]);
 });
 
@@ -269,7 +288,14 @@ test('an edit inspection reports the changed text', async () => {
     },
   });
   const inspection = await mutationInspectionOf(contextWith({}), exec);
-  assert.deepEqual(inspection?.changes, [{ path: 'src/app.ts', added: ['b'] }]);
+  assert.deepEqual(inspection?.changes, [
+    {
+      path: 'src/app.ts',
+      added: ['b'],
+      contextLines: ['b'],
+      addedIndices: [0],
+    },
+  ]);
 });
 
 test('an apply_patch inspection reports every file', async () => {
@@ -280,10 +306,200 @@ test('an apply_patch inspection reports every file', async () => {
     },
   });
   const inspection = await mutationInspectionOf(contextWith({}), exec);
-  assert.deepEqual(inspection?.changes, [{ path: 'a.ts', added: ['x'] }]);
+  assert.deepEqual(inspection?.changes, [
+    {
+      path: 'a.ts',
+      added: ['x'],
+      contextLines: ['x'],
+      addedIndices: [0],
+    },
+  ]);
 });
 
 test('an unknown tool is not inspected', async () => {
   const exec = execWith({ name: 'read' });
   assert.equal(await mutationInspectionOf(contextWith({}), exec), null);
+});
+
+test('shellWorkingDirectoryOf resolves optional workdir against base cwd', () => {
+  assert.equal(
+    shellWorkingDirectoryOf({ baseCwd: '/repo', args: {} }),
+    '/repo',
+  );
+  assert.equal(
+    shellWorkingDirectoryOf({
+      baseCwd: '/repo',
+      args: { workdir: 'packages/api' },
+    }),
+    '/repo/packages/api',
+  );
+  assert.equal(
+    shellWorkingDirectoryOf({
+      baseCwd: '/repo',
+      args: { workdir: '/other/dir' },
+    }),
+    '/other/dir',
+  );
+});
+
+test('shellOutcomeOf interprets DSH foreground, background, promoted, and error results', () => {
+  const asResult = (value: unknown): Readonly<ToolExecutionResult> =>
+    value as Readonly<ToolExecutionResult>;
+
+  assert.deepEqual(
+    shellOutcomeOf(asResult({ isError: true, content: [] })),
+    { outcome: 'failed' },
+  );
+  assert.deepEqual(
+    shellOutcomeOf(asResult({ isError: false, content: [] })),
+    { outcome: 'passed' },
+  );
+  assert.deepEqual(
+    shellOutcomeOf(
+      asResult({
+        isError: false,
+        content: [],
+        value: {
+          kind: 'foreground',
+          cwd: '/repo/sub',
+          exitCode: 0,
+          signal: null,
+          timedOut: false,
+          aborted: false,
+        },
+      }),
+    ),
+    { outcome: 'passed', cwd: '/repo/sub' },
+  );
+  assert.deepEqual(
+    shellOutcomeOf(
+      asResult({
+        isError: false,
+        content: [],
+        value: {
+          kind: 'foreground',
+          cwd: '/repo',
+          exitCode: 1,
+          signal: null,
+          timedOut: false,
+          aborted: false,
+        },
+      }),
+    ),
+    { outcome: 'failed', cwd: '/repo' },
+  );
+  assert.deepEqual(
+    shellOutcomeOf(
+      asResult({
+        isError: false,
+        content: [],
+        value: {
+          kind: 'foreground',
+          cwd: '/repo',
+          exitCode: 0,
+          signal: null,
+          timedOut: true,
+          aborted: false,
+        },
+      }),
+    ),
+    { outcome: 'failed', cwd: '/repo' },
+  );
+  assert.deepEqual(
+    shellOutcomeOf(
+      asResult({
+        isError: false,
+        content: [],
+        value: {
+          kind: 'foreground',
+          cwd: '/repo',
+          exitCode: 0,
+          signal: 'SIGTERM',
+          timedOut: false,
+          aborted: false,
+        },
+      }),
+    ),
+    { outcome: 'failed', cwd: '/repo' },
+  );
+  assert.deepEqual(
+    shellOutcomeOf(
+      asResult({
+        isError: false,
+        content: [],
+        value: {
+          kind: 'foreground',
+          cwd: '/repo',
+          exitCode: 0,
+          signal: null,
+          timedOut: false,
+          aborted: false,
+          stopped: 'killed',
+        },
+      }),
+    ),
+    { outcome: 'failed', cwd: '/repo' },
+  );
+  assert.deepEqual(
+    shellOutcomeOf(
+      asResult({
+        isError: false,
+        content: [],
+        value: { kind: 'background', cwd: '/repo', jobId: 'job-1' },
+      }),
+    ),
+    { outcome: 'pending', cwd: '/repo' },
+  );
+  assert.deepEqual(
+    shellOutcomeOf(
+      asResult({
+        isError: false,
+        content: [],
+        value: { kind: 'promoted', cwd: '/repo', jobId: 'job-2' },
+      }),
+    ),
+    { outcome: 'pending', cwd: '/repo' },
+  );
+  assert.deepEqual(
+    shellOutcomeOf(
+      asResult({
+        isError: false,
+        content: [],
+        value: { ok: true },
+      }),
+    ),
+    { outcome: 'passed' },
+  );
+});
+
+test('plan result classifiers recognize approved and revision-requested outcomes', () => {
+  const asResult = (value: unknown): Readonly<ToolExecutionResult> =>
+    value as Readonly<ToolExecutionResult>;
+
+  assert.equal(
+    isPlanApprovedResult(asResult({ isError: false, value: { approved: true }, content: [] })),
+    true,
+  );
+  assert.equal(
+    isPlanApprovedResult(asResult({ isError: false, value: { approved: false }, content: [] })),
+    false,
+  );
+  assert.equal(
+    isPlanApprovedResult(asResult({ isError: false, content: [] })),
+    false,
+  );
+  assert.equal(
+    isPlanRevisionResult(
+      asResult({
+        isError: true,
+        error: { message: 'revise', info: { name: 'PlanError', code: 'PLAN_REVISION_REQUESTED' } },
+        content: [],
+      }),
+    ),
+    true,
+  );
+  assert.equal(
+    isPlanRevisionResult(asResult({ isError: true, error: { message: 'other' }, content: [] })),
+    false,
+  );
 });

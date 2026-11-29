@@ -17,7 +17,10 @@ async function fixtureRoot(
   return root;
 }
 
-const USER_INVOKED_SKILL = 'sideroom-improve-architecture';
+const USER_ONLY_SKILLS = new Set([
+  'sideroom-guidelines',
+  'sideroom-improve-architecture',
+]);
 
 test('the packaged catalog exposes every sideroom skill', () => {
   const catalog = createSkillCatalog(process.cwd());
@@ -25,22 +28,27 @@ test('the packaged catalog exposes every sideroom skill', () => {
   assert.deepEqual(names, [
     'sideroom-architecture',
     'sideroom-codebase-design',
+    'sideroom-debug',
     'sideroom-domain-modeling',
     'sideroom-domain-scaffold',
     'sideroom-grill',
     'sideroom-guidelines',
-    USER_INVOKED_SKILL,
+    'sideroom-improve-architecture',
     'sideroom-persona',
+    'sideroom-review',
+    'sideroom-test-design',
     'sideroom-user-stories',
   ]);
   for (const skill of catalog) {
     assert.notEqual(skill.description, '');
+    assert.ok(skill.whenToUse !== undefined && skill.whenToUse !== '');
+    assert.deepEqual(skill.metadata, { author: 'RMRdeveloper' });
     assert.notEqual(skill.content, '');
     assert.equal(skill.source, 'bundled');
     assert.equal(skill.resourceBase?.kind, 'directory');
     assert.equal(
       skill.invocation?.modelInvocable,
-      skill.name !== USER_INVOKED_SKILL,
+      !USER_ONLY_SKILLS.has(skill.name),
     );
     assert.equal(skill.invocation?.userInvocable, true);
   }
@@ -80,11 +88,13 @@ test('a skill without a description is skipped', async () => {
 test('a skill without a frontmatter name uses its directory name', async () => {
   const root = await fixtureRoot({
     'assets/skills/folder-name/SKILL.md':
-      '---\ndescription: A skill\n---\n  body  \n',
+      '---\ndescription: A skill\nwhenToUse:\n---\n  body  \n',
   });
   try {
     const [skill] = createSkillCatalog(root);
     assert.equal(skill.name, 'folder-name');
+    assert.equal(skill.whenToUse, undefined);
+    assert.equal(skill.metadata, undefined);
     assert.equal(skill.content, 'body');
     assert.equal(skill.path, join(root, 'assets/skills/folder-name/SKILL.md'));
     assert.deepEqual(skill.resourceBase, {

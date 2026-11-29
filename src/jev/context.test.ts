@@ -5,6 +5,7 @@ import {
   createRelatedSource,
   isSensitivePath,
   modulePath,
+  parseTsconfigAliases,
   references,
   type FsEntryLike,
   type FsTargetLike,
@@ -180,12 +181,15 @@ test('a missing file system reports partial context', async () => {
 
 test('references read relative imports for source languages', () => {
   assert.deepEqual(
-    [...references('src/app.ts', 'import x from \'./util\';\nimport \'./side-effect\';\nconst y = require(\'./legacy\');')],
+    [...references({
+      path: 'src/app.ts',
+      body: 'import x from \'./util\';\nimport \'./side-effect\';\nconst y = require(\'./legacy\');',
+    })],
     ['src/util', 'src/side-effect', 'src/legacy'],
   );
-  assert.deepEqual([...references('README.md', 'import x from \'./util\';')], []);
+  assert.deepEqual([...references({ path: 'README.md', body: 'import x from \'./util\';' })], []);
   assert.deepEqual(
-    [...references('pkg/mod.py', 'from .util import x\n')],
+    [...references({ path: 'pkg/mod.py', body: 'from .util import x\n' })],
     ['pkg/util'],
   );
 });
@@ -411,7 +415,7 @@ test('a non-absent file system error is rethrown', async () => {
 
 test('a relative python import with a parent step resolves', () => {
   assert.deepEqual(
-    [...references('pkg/sub/mod.py', 'from ..pkg import x\n')],
+    [...references({ path: 'pkg/sub/mod.py', body: 'from ..pkg import x\n' })],
     ['pkg/pkg'],
   );
 });
@@ -528,4 +532,242 @@ test('an aborted signal stops related source collection', async () => {
     signal: controller.signal,
   });
   assert.deepEqual(collected, { files: [], partial: true });
+});
+
+test('parseTsconfigAliases parses JSONC paths and baseUrl safely', () => {
+  const raw = `{
+    // path aliases
+    "compilerOptions": {
+      "baseUrl": ".",
+      "paths": {
+        "@/*": ["src/*"],
+        "@/index.js": ["index.ts"],
+      },
+    },
+  }`;
+  assert.deepEqual(parseTsconfigAliases(raw), [
+    { prefix: '@/', suffix: '', wildcard: true, targets: ['src/*'] },
+    { prefix: '@/index.js', suffix: '', wildcard: false, targets: ['index.ts'] },
+  ]);
+  assert.throws(() => parseTsconfigAliases('not json'), /invalid tsconfig/);
+  assert.deepEqual(parseTsconfigAliases('{}'), []);
+});
+
+test('aliased imports and consumers resolve through tsconfig paths', async () => {
+  const files = {
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: {
+        baseUrl: '.',
+        paths: { '@/*': ['src/*'] },
+      },
+    }),
+    'src/app.ts': 'import { total } from \'@/util.js\';\nexport const doubled = total * 2;\n',
+    'src/util.ts': 'export const total = 1;\n',
+    'src/consumer.ts': 'import { doubled } from \'@/app.js\';\nexport const out = doubled;\n',
+  };
+  const collected = await collector(files, { scanForConsumers: true }).collect({
+    cwd: '/repo',
+    path: 'src/app.ts',
+    body: files['src/app.ts'],
+  });
+  assert.deepEqual(
+    collected.files.map((file) => [file.path, file.relation]),
+    [
+      ['src/util.ts', 'imported'],
+      ['src/consumer.ts', 'consumer'],
+    ],
+  );
+});
+
+test('parseTsconfigAliases handles block comments, escapes, baseUrl, and malformed structures', () => {
+  const withComments = `{
+    /* leading block comment */
+    "compilerOptions": {
+      "baseUrl": "  packages/app  ",
+      "paths": {
+        "@/*": ["src/*", "", "   ", 123],
+        "@app": ["entry/main.ts"],
+        "@/*.js": ["src/*.ts"],
+        "@/*/*": ["ignored/*/*"],
+        "@empty": ["   "],
+        "@bad": "not-an-array",
+        "desc": ["http://example.com/\\"quoted\\""],
+      },
+    },
+  }`;
+  const aliases = parseTsconfigAliases(withComments);
+  assert.deepEqual(aliases, [
+    { prefix: '@/', suffix: '', wildcard: true, targets: ['packages/app/src/*'] },
+    { prefix: '@app', suffix: '', wildcard: false, targets: ['packages/app/entry/main.ts'] },
+    { prefix: '@/', suffix: '.js', wildcard: true, targets: ['packages/app/src/*.ts'] },
+    { prefix: 'desc', suffix: '', wildcard: false, targets: ['packages/app/http:/example.com/"quoted"'] },
+  ]);
+
+  assert.deepEqual(parseTsconfigAliases('null'), []);
+  assert.deepEqual(parseTsconfigAliases('[]'), []);
+  assert.deepEqual(parseTsconfigAliases('123'), []);
+  assert.deepEqual(parseTsconfigAliases('{"compilerOptions": null}'), []);
+  assert.deepEqual(parseTsconfigAliases('{"compilerOptions": []}'), []);
+  assert.deepEqual(parseTsconfigAliases('{"compilerOptions": {"paths": null}}'), []);
+  assert.deepEqual(parseTsconfigAliases('{"compilerOptions": {"paths": []}}'), []);
+  assert.deepEqual(
+    parseTsconfigAliases('{"compilerOptions": {"baseUrl": "   ", "paths": {"@/*": ["src/*"]}}}'),
+    [{ prefix: '@/', suffix: '', wildcard: true, targets: ['src/*'] }],
+  );
+});
+
+test('references resolves exact aliases, suffix wildcards, and rejects non-matching specifiers', () => {
+  const aliases = [
+    { prefix: '@app', suffix: '', wildcard: false, targets: ['src/app.ts'] },
+    { prefix: '@/', suffix: '.js', wildcard: true, targets: ['src/*.ts'] },
+  ];
+  const body = [
+    'import a from "@app";',
+    'import b from "@app/other";',
+    'import c from "@/util.js";',
+    'import d from "@/util.css";',
+    'import e from "@/.js";',
+    'import f from "@/";',
+  ].join('\n');
+  assert.deepEqual(
+    references({ path: 'src/entry.ts', body, aliases }),
+    new Set(['src/app', 'src/util', 'src/.ts']),
+  );
+  assert.deepEqual(
+    references({ path: 'src/entry.ts', body: 'import a from "@app";', aliases: [] }),
+    new Set(),
+  );
+  assert.deepEqual(
+    references({ path: 'src/entry.ts', body: 'import a from "@app";' }),
+    new Set(),
+  );
+});
+
+test('createRelatedSource caches tsconfig reads, tolerates read failures, and skips absent error codes', async () => {
+  let tsconfigReads = 0;
+  const baseFs = virtualFileSystem({
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: { paths: { '@/*': ['src/*'] } },
+    }),
+    'src/app.ts': 'import { x } from \'@/util.js\';\n',
+    'src/util.ts': 'export const x = 1;\n',
+  });
+  const countingFs: RelatedFileSystem = {
+    ...baseFs,
+    readText: (target, signal) => {
+      if (target.targetKey === 'tsconfig.json') {
+        tsconfigReads += 1;
+      }
+      return baseFs.readText(target, signal);
+    },
+  };
+  const source = createRelatedSource({
+    fs: countingFs,
+    settings: { maxFiles: 4, scanForConsumers: false },
+  });
+  const first = await source.collect({
+    cwd: '/repo',
+    path: 'src/app.ts',
+    body: 'import { x } from \'@/util.js\';\n',
+  });
+  const second = await source.collect({
+    cwd: '/repo',
+    path: 'src/app.ts',
+    body: 'import { x } from \'@/util.js\';\n',
+  });
+  assert.equal(tsconfigReads, 1);
+  assert.deepEqual(first.files.map((file) => file.path), ['src/util.ts']);
+  assert.deepEqual(second.files.map((file) => file.path), ['src/util.ts']);
+
+  const throwingTsconfigFs: RelatedFileSystem = {
+    ...baseFs,
+    readText: (target, signal) => {
+      if (target.targetKey === 'tsconfig.json') {
+        return Promise.reject(new Error('permission denied'));
+      }
+      return baseFs.readText(target, signal);
+    },
+  };
+  const fallback = await createRelatedSource({
+    fs: throwingTsconfigFs,
+    settings: { maxFiles: 4, scanForConsumers: false },
+  }).collect({
+    cwd: '/repo',
+    path: 'src/app.ts',
+    body: 'import { x } from \'./util\';\n',
+  });
+  assert.deepEqual(fallback.files.map((file) => file.path), ['src/util.ts']);
+
+  const undefinedFsResult = await createRelatedSource({
+    fs: undefined,
+    settings: { maxFiles: 4, scanForConsumers: false },
+  }).collect({
+    cwd: '/repo',
+    path: 'src/app.ts',
+    body: 'import { x } from \'./util\';\n',
+  });
+  assert.deepEqual(undefinedFsResult, { files: [], partial: true });
+});
+
+test('absent fs error codes skip silently while oversized UTF-8 body marks partial', async () => {
+  for (const code of ['ENOENT', 'ENOTDIR', 'FS_NOT_FOUND', 'FS_NOT_REGULAR_FILE']) {
+    const fs: RelatedFileSystem = {
+      resolve: (path) => Promise.resolve({ targetKey: path }),
+      stat: () => Promise.resolve({ type: 'file', size: 10 }),
+      readText: () => Promise.reject(Object.assign(new Error(code), { code })),
+      listDir: () => Promise.resolve([]),
+    };
+    const collected = await createRelatedSource({
+      fs,
+      settings: { maxFiles: 4, scanForConsumers: false },
+    }).collect({
+      cwd: '/repo',
+      path: 'src/app.ts',
+      body: 'import { x } from \'./missing\';\n',
+    });
+    assert.deepEqual(collected, { files: [], partial: false });
+  }
+
+  const oversizedBodyFs: RelatedFileSystem = {
+    resolve: (path) => Promise.resolve({ targetKey: path }),
+    stat: (target) =>
+      Promise.resolve(
+        target.targetKey === 'src/wide.ts' ? { type: 'file', size: 5 } : undefined,
+      ),
+    readText: () => Promise.resolve('é'.repeat(20)),
+    listDir: () => Promise.resolve([]),
+  };
+  const oversized = await createRelatedSource({
+    fs: oversizedBodyFs,
+    settings: { maxFiles: 4, scanForConsumers: false },
+    maxCandidateBytes: 15,
+  }).collect({
+    cwd: '/repo',
+    path: 'src/app.ts',
+    body: 'import { x } from \'./wide\';\n',
+  });
+  assert.deepEqual(oversized, { files: [], partial: true });
+
+  const errorFs: RelatedFileSystem = {
+    resolve: (path) => Promise.resolve({ targetKey: path }),
+    stat: (target) =>
+      Promise.resolve(
+        target.targetKey === 'src/fail.ts' ? { type: 'file', size: 10 } : undefined,
+      ),
+    readText: () => Promise.reject(new Error('permission denied')),
+    listDir: () => Promise.resolve([]),
+  };
+  await assert.rejects(
+    createRelatedSource({
+      fs: errorFs,
+      settings: { maxFiles: 4, scanForConsumers: false },
+    }).collect({
+      cwd: '/repo',
+      path: 'src/app.ts',
+      body: 'import { x } from \'./fail\';\n',
+    }),
+  );
+
+  assert.equal(isSensitivePath('./../src/app.ts'), false);
+  assert.equal(isSensitivePath('src/.secret/app.ts'), true);
 });

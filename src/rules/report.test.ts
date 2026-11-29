@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  blockedFilesReason,
   blockedReason,
   describeFinding,
   notesText,
@@ -114,4 +115,24 @@ test('notesText joins multiple findings with a newline', () => {
     text,
     /Line: `if \(!user\) return 0;`\n- \[note\] rule 6 Clear names/,
   );
+});
+
+test('blockedFilesReason delegates single file and formats multi-file patches together', () => {
+  assert.equal(
+    blockedFilesReason({
+      toolName: 'apply_patch',
+      files: [{ filePath: 'src/a.ts', blocks: [BRACED] }],
+    }),
+    blockedReason({ toolName: 'apply_patch', filePath: 'src/a.ts', blocks: [BRACED] }),
+  );
+  const multi = blockedFilesReason({
+    toolName: 'apply_patch',
+    files: [
+      { filePath: 'src/a.ts', blocks: [BRACED] },
+      { filePath: 'src/b.ts', blocks: [CLEAR] },
+    ],
+  });
+  assert.match(multi, /Sideroom blocked this apply_patch across 2 files: the lines you added break 2 guideline rules\./);
+  assert.match(multi, /src\/a\.ts:\n- \[blocked\] rule 1 Braced conditionals/);
+  assert.match(multi, /src\/b\.ts:\n- \[blocked\] rule 6 Clear names/);
 });

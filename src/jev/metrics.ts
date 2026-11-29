@@ -23,9 +23,21 @@ interface PendingNote {
 
 const DEFAULT_AGENT = '';
 
+export interface DeliveredNotesInput {
+  notes: readonly JevNote[];
+  turn: number;
+  agentId?: string;
+}
+
+export interface MutationAcceptedInput {
+  path: string;
+  turn: number;
+  agentId?: string;
+}
+
 export interface JevMetrics {
-  delivered(notes: readonly JevNote[], turn: number, agentId?: string): void;
-  mutation(path: string, turn: number, agentId?: string): void;
+  delivered(input: DeliveredNotesInput): void;
+  mutation(input: MutationAcceptedInput): void;
   settle(turn: number, agentId?: string): void;
   forgetAgent(agentId: string): void;
   muted(
@@ -40,25 +52,25 @@ export function createJevMetrics(): JevMetrics {
   const accepted = new Map<string, number>();
   let pending: PendingNote[] = [];
 
-  function delivered(
-    notes: readonly JevNote[],
-    turn: number,
-    agentId: string = DEFAULT_AGENT,
-  ): void {
+  function delivered({
+    notes,
+    turn,
+    agentId = DEFAULT_AGENT,
+  }: DeliveredNotesInput): void {
     for (const note of notes) {
       emitted.set(note.ruleId, (emitted.get(note.ruleId) ?? 0) + 1);
       pending.push({ agentId, path: note.path, ruleId: note.ruleId, turn });
     }
   }
 
-  function mutation(
-    path: string,
-    turn: number,
-    agentId: string = DEFAULT_AGENT,
-  ): void {
+  function mutation({
+    path,
+    turn,
+    agentId = DEFAULT_AGENT,
+  }: MutationAcceptedInput): void {
     const kept: PendingNote[] = [];
     for (const entry of pending) {
-      if (entry.agentId === agentId && entry.path === path && turn > entry.turn) {
+      if (entry.agentId === agentId && entry.path === path && turn >= entry.turn) {
         accepted.set(entry.ruleId, (accepted.get(entry.ruleId) ?? 0) + 1);
         continue;
       }

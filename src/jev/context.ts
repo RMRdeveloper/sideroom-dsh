@@ -8,6 +8,7 @@ import {
   PYTHON_IMPORT_PATTERN,
   SENSITIVE_NAME,
   SKIP_DIRECTORIES,
+  SPECIFIER_IMPORT_PATTERNS,
 } from '@/jev/patterns.js';
 import { GENERAL_LANGUAGE, languageOfPath } from '@/languages.js';
 import { reportError } from '@/report.js';
@@ -71,6 +72,13 @@ export interface RelatedSourceInput {
   signal?: AbortSignal;
 }
 
+export interface PathAlias {
+  prefix: string;
+  suffix: string;
+  wildcard: boolean;
+  targets: string[];
+}
+
 export interface RelatedSourceResult {
   files: JevRelatedFile[];
   partial: boolean;
@@ -96,6 +104,113 @@ function isAborted(signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true;
 }
 
+function stripJsonComments(text: string): string {
+  let output = '';
+  let inString = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index];
+    const next = text[index + 1];
+    if (inLineComment) {
+      if (character === '\n') {
+        inLineComment = false;
+        output += character;
+      }
+      continue;
+    }
+    if (inBlockComment) {
+      if (character === '*' && next === '/') {
+        inBlockComment = false;
+        index += 1;
+      }
+      continue;
+    }
+    if (inString) {
+      output += character;
+      if (character === '\\' && next !== undefined) {
+        output += next;
+        index += 1;
+      } else if (character === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (character === '"') {
+      inString = true;
+      output += character;
+      continue;
+    }
+    if (character === '/' && next === '/') {
+      inLineComment = true;
+      index += 1;
+      continue;
+    }
+    if (character === '/' && next === '*') {
+      inBlockComment = true;
+      index += 1;
+      continue;
+    }
+    output += character;
+  }
+  return output.replace(/,\s*([}\]])/gu, '$1');
+}
+
+export function parseTsconfigAliases(raw: string): PathAlias[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stripJsonComments(raw));
+  } catch (error) {
+    throw new Error('sideroom-dsh: invalid tsconfig.json', { cause: error });
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return [];
+  }
+  const compilerOptions = (parsed as { compilerOptions?: unknown }).compilerOptions;
+  if (
+    typeof compilerOptions !== 'object'
+    || compilerOptions === null
+    || Array.isArray(compilerOptions)
+  ) {
+    return [];
+  }
+  const baseUrlRaw = (compilerOptions as { baseUrl?: unknown }).baseUrl;
+  const baseUrl
+    = typeof baseUrlRaw === 'string' && baseUrlRaw.trim() !== ''
+      ? baseUrlRaw.trim()
+      : '.';
+  const pathsRaw = (compilerOptions as { paths?: unknown }).paths;
+  if (typeof pathsRaw !== 'object' || pathsRaw === null || Array.isArray(pathsRaw)) {
+    return [];
+  }
+  const aliases: PathAlias[] = [];
+  for (const [pattern, targetList] of Object.entries(
+    pathsRaw as Record<string, unknown>,
+  )) {
+    if (!Array.isArray(targetList)) {
+      continue;
+    }
+    const targets = targetList
+      .filter((entry): entry is string => typeof entry === 'string' && entry.trim() !== '')
+      .map((entry) => posix.normalize(posix.join(baseUrl, entry.trim())));
+    if (targets.length === 0) {
+      continue;
+    }
+    const starIndex = pattern.indexOf('*');
+    if (starIndex === -1) {
+      aliases.push({ prefix: pattern, suffix: '', wildcard: false, targets });
+    } else if (pattern.indexOf('*', starIndex + 1) === -1) {
+      aliases.push({
+        prefix: pattern.slice(0, starIndex),
+        suffix: pattern.slice(starIndex + 1),
+        wildcard: true,
+        targets,
+      });
+    }
+  }
+  return aliases;
+}
+
 export function createRelatedSource({
   fs,
   settings,
@@ -103,6 +218,40 @@ export function createRelatedSource({
   maxScanFiles = DEFAULT_MAX_SCAN_FILES,
   maxScanDepth = DEFAULT_MAX_SCAN_DEPTH,
 }: RelatedSourceOptions): RelatedSource {
+  const aliasCache = new Map<string, readonly PathAlias[]>();
+
+  async function aliasesFor(
+    cwd: string,
+    signal: AbortSignal | undefined,
+  ): Promise<readonly PathAlias[]> {
+    const cached = aliasCache.get(cwd);
+    if (cached !== undefined) {
+      return cached;
+    }
+    if (fs === undefined || isAborted(signal)) {
+      return [];
+    }
+    try {
+      const outcome = await readCandidate({
+        cwd,
+        path: 'tsconfig.json',
+        fs,
+        maxBytes: maxCandidateBytes,
+        signal,
+      });
+      const parsed
+        = outcome.file === undefined
+          ? []
+          : parseTsconfigAliases(outcome.file.body);
+      aliasCache.set(cwd, parsed);
+      return parsed;
+    } catch (error) {
+      reportError(error);
+      aliasCache.set(cwd, []);
+      return [];
+    }
+  }
+
   async function collect({
     cwd,
     path,
@@ -115,12 +264,19 @@ export function createRelatedSource({
     if (isAborted(signal)) {
       return { files: [], partial: true };
     }
+    const aliases = TYPESCRIPT_LANGUAGES.has(languageOfPath(path))
+      ? await aliasesFor(cwd, signal)
+      : [];
+    if (isAborted(signal)) {
+      return { files: [], partial: true };
+    }
     const imported = await collectImports({
       cwd,
       path,
       body,
       fs,
       maxBytes: maxCandidateBytes,
+      aliases,
       signal,
     });
     const files = [...imported.files];
@@ -151,6 +307,7 @@ export function createRelatedSource({
         maxFiles: maxScanFiles,
         maxDepth: maxScanDepth,
         limit: settings.maxFiles - files.length,
+        aliases,
         signal,
       });
       files.push(...consumers.files);
@@ -168,6 +325,7 @@ async function collectImports({
   body,
   fs,
   maxBytes,
+  aliases,
   signal,
 }: {
   cwd: string;
@@ -175,9 +333,10 @@ async function collectImports({
   body: string;
   fs: RelatedFileSystem;
   maxBytes: number;
+  aliases: readonly PathAlias[];
   signal?: AbortSignal;
 }): Promise<{ files: JevRelatedFile[]; partial: boolean }> {
-  const candidates = [...references(path, body)];
+  const candidates = [...references({ path, body, aliases })];
   const files: JevRelatedFile[] = [];
   let partial = candidates.length > MAX_RELATED_PROBES;
   for (const candidate of candidates) {
@@ -256,6 +415,7 @@ async function collectConsumers({
   maxFiles,
   maxDepth,
   limit,
+  aliases,
   signal,
 }: {
   cwd: string;
@@ -265,6 +425,7 @@ async function collectConsumers({
   maxFiles: number;
   maxDepth: number;
   limit: number;
+  aliases: readonly PathAlias[];
   signal?: AbortSignal;
 }): Promise<{ files: JevRelatedFile[]; partial: boolean }> {
   const requested = modulePath(path);
@@ -331,7 +492,7 @@ async function collectConsumers({
         partial = true;
         continue;
       }
-      if (!references(relative, consumerBody).has(requested)) {
+      if (!references({ path: relative, body: consumerBody, aliases }).has(requested)) {
         continue;
       }
       files.push({ path: relative, body: consumerBody, relation: 'consumer' });
@@ -486,34 +647,120 @@ function isAbsentError(error: unknown): boolean {
   );
 }
 
-export function references(path: string, body: string): Set<string> {
-  const names = new Set<string>();
-  const language = languageOfPath(path);
-  const code = body.replace(CODE_COMMENT_PATTERN, '');
-  if (TYPESCRIPT_LANGUAGES.has(language)) {
-    for (const pattern of IMPORT_PATTERNS) {
-      for (const match of code.matchAll(pattern)) {
-        const specifier = match[1];
-        if (specifier !== undefined) {
-          names.add(
-            modulePath(
-              posix.normalize(posix.join(posix.dirname(path), specifier)),
-            ),
-          );
+function resolveAliasedSpecifier(
+  specifier: string,
+  aliases: readonly PathAlias[],
+): string[] {
+  const resolved: string[] = [];
+  for (const alias of aliases) {
+    if (!alias.wildcard) {
+      if (specifier === alias.prefix) {
+        for (const target of alias.targets) {
+          resolved.push(modulePath(posix.normalize(target)));
         }
+      }
+      continue;
+    }
+    if (
+      specifier.length >= alias.prefix.length + alias.suffix.length
+      && specifier.startsWith(alias.prefix)
+      && specifier.endsWith(alias.suffix)
+    ) {
+      const captured = specifier.slice(
+        alias.prefix.length,
+        specifier.length - alias.suffix.length,
+      );
+      for (const target of alias.targets) {
+        resolved.push(
+          modulePath(posix.normalize(target.replace('*', captured))),
+        );
       }
     }
   }
-  if (language === PYTHON_LANGUAGE) {
-    for (const match of code.matchAll(PYTHON_IMPORT_PATTERN)) {
-      const dots = match[1]?.length ?? 0;
-      const specifier = match[2]?.replaceAll('.', '/') ?? '';
-      const parent = posix.resolve(
-        '/',
-        posix.dirname(path),
-        ...Array.from({ length: Math.max(dots - 1, 0) }, () => '..'),
+  return resolved;
+}
+
+interface ReferencesInput {
+  path: string;
+  body: string;
+  aliases?: readonly PathAlias[];
+}
+
+interface SpecifierScan {
+  path: string;
+  code: string;
+}
+
+function relativeSpecifiers({ path, code }: SpecifierScan): string[] {
+  const specifiers: string[] = [];
+  for (const pattern of IMPORT_PATTERNS) {
+    for (const match of code.matchAll(pattern)) {
+      const specifier = match[1];
+      if (specifier === undefined) {
+        continue;
+      }
+      specifiers.push(
+        modulePath(posix.normalize(posix.join(posix.dirname(path), specifier))),
       );
-      names.add(modulePath(posix.join(parent.slice(1), specifier)));
+    }
+  }
+  return specifiers;
+}
+
+function aliasedSpecifiers({
+  code,
+  aliases,
+}: {
+  code: string;
+  aliases: readonly PathAlias[];
+}): string[] {
+  const specifiers: string[] = [];
+  for (const pattern of SPECIFIER_IMPORT_PATTERNS) {
+    for (const match of code.matchAll(pattern)) {
+      const specifier = match[1];
+      if (specifier === undefined) {
+        continue;
+      }
+      specifiers.push(...resolveAliasedSpecifier(specifier, aliases));
+    }
+  }
+  return specifiers;
+}
+
+function pythonModules({ path, code }: SpecifierScan): string[] {
+  const modules: string[] = [];
+  for (const match of code.matchAll(PYTHON_IMPORT_PATTERN)) {
+    const dots = match[1]?.length ?? 0;
+    const specifier = match[2]?.replaceAll('.', '/') ?? '';
+    const parent = posix.resolve(
+      '/',
+      posix.dirname(path),
+      ...Array.from({ length: Math.max(dots - 1, 0) }, () => '..'),
+    );
+    modules.push(modulePath(posix.join(parent.slice(1), specifier)));
+  }
+  return modules;
+}
+
+export function references({
+  path,
+  body,
+  aliases = [],
+}: ReferencesInput): Set<string> {
+  const language = languageOfPath(path);
+  const code = body.replace(CODE_COMMENT_PATTERN, '');
+  const names = new Set<string>();
+  if (TYPESCRIPT_LANGUAGES.has(language)) {
+    for (const specifier of relativeSpecifiers({ path, code })) {
+      names.add(specifier);
+    }
+    for (const specifier of aliasedSpecifiers({ code, aliases })) {
+      names.add(specifier);
+    }
+  }
+  if (language === PYTHON_LANGUAGE) {
+    for (const module of pythonModules({ path, code })) {
+      names.add(module);
     }
   }
   return names;

@@ -1,15 +1,23 @@
-import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
+import type { ToolDefinition, ToolExecution } from '@deepseek-ai/dsh-tools';
 import { stringArgument } from '@/dsh/arguments.js';
-import { GENERAL_LANGUAGE, languageOfPath } from '@/languages.js';
+import { GENERAL_LANGUAGE, guideFileFor, languageOfPath } from '@/languages.js';
 import type { RunStore } from '@/state/store.js';
 import type { Guides } from '@/guidelines/guides.js';
 import { CONTRACT_SLOT } from '@/guidelines/slots.js';
 
 export const GUIDELINES_TOOL_NAME = 'sideroom_guidelines';
+export const LOCAL_GUIDELINES_PATH = '.dsh/sideroom/guidelines.md';
+export const LOCAL_LANGUAGES_DIR = '.dsh/sideroom/languages';
+
+export type LocalGuideReader = (input: {
+  relativePath: string;
+  exec: ToolExecution;
+}) => Promise<string | undefined>;
 
 export interface GuidelinesToolDeps {
   guides: Guides;
   store: RunStore;
+  readLocalGuide?: LocalGuideReader;
 }
 
 function targetPathsOf(args: unknown): string[] {
@@ -72,10 +80,55 @@ function loadContent({
   return sections.join('\n\n---\n\n');
 }
 
+async function readLocalSections({
+  readLocalGuide,
+  exec,
+  languages,
+  includeContract,
+}: {
+  readLocalGuide: LocalGuideReader | undefined;
+  exec: ToolExecution;
+  languages: readonly string[];
+  includeContract: boolean;
+}): Promise<string[]> {
+  if (readLocalGuide === undefined) {
+    return [];
+  }
+  const sections: string[] = [];
+  if (includeContract) {
+    const projectGuide = await readLocalGuide({
+      relativePath: LOCAL_GUIDELINES_PATH,
+      exec,
+    });
+    if (projectGuide !== undefined && projectGuide.trim() !== '') {
+      sections.push(`## Project guidelines\n\n${projectGuide.trim()}`);
+    }
+  }
+  for (const language of languages) {
+    const guideName = guideFileFor(language);
+    if (guideName === null) {
+      continue;
+    }
+    const localLanguage = await readLocalGuide({
+      relativePath: `${LOCAL_LANGUAGES_DIR}/${guideName}.md`,
+      exec,
+    });
+    if (localLanguage !== undefined && localLanguage.trim() !== '') {
+      sections.push(
+        `## Project ${language} guidelines\n\n${localLanguage.trim()}`,
+      );
+    }
+  }
+  return sections;
+}
+
 export function createGuidelinesTool({
   guides,
   store,
+  readLocalGuide,
 }: GuidelinesToolDeps): ToolDefinition {
+  const inflightContract = new Set<string>();
+
   return {
     name: GUIDELINES_TOOL_NAME,
     description:
@@ -96,6 +149,11 @@ export function createGuidelinesTool({
           description:
             'Optional list of target file paths to load multiple language guides in one call.',
         },
+        force: {
+          type: 'boolean',
+          description:
+            'Optional flag to force reloading the full contract and language guides even if already active.',
+        },
       },
     },
     output: {
@@ -114,37 +172,68 @@ export function createGuidelinesTool({
       ],
     },
     isConcurrencySafe: () => true,
-    execute(args, exec): Promise<unknown> {
+    async execute(args, exec): Promise<unknown> {
       const languages = uniqueLanguagesOf(targetPathsOf(args));
       const agentId = exec.agent === undefined ? undefined : String(exec.agent.id);
-      const contractLoaded = agentId !== undefined && store.isLoaded(agentId, CONTRACT_SLOT);
-      const missingLanguages = agentId === undefined
-        ? languages
-        : languages.filter((language) => !store.isLoaded(agentId, language));
+      const force = (args as { force?: unknown } | null)?.force === true;
+      const contractAlreadyActive
+        = !force
+          && agentId !== undefined
+          && (store.isLoaded(agentId, CONTRACT_SLOT) || inflightContract.has(agentId));
+      const missingLanguages
+        = force || agentId === undefined
+          ? languages
+          : languages.filter((language) => !store.isLoaded(agentId, language));
 
-      let content: string;
-      if (agentId !== undefined && contractLoaded && missingLanguages.length === 0) {
-        content = `Sideroom guidelines already active for ${languages.join(', ')}. Follow the loaded contract and language rules.`;
-      } else {
-        const toLoad = missingLanguages.length > 0 ? missingLanguages : languages;
-        content = loadContent({
-          guides,
-          languages: toLoad,
-          includeContract: !contractLoaded,
-        });
+      let reservedContract = false;
+      if (agentId !== undefined && !contractAlreadyActive) {
+        inflightContract.add(agentId);
+        reservedContract = true;
       }
 
-      if (agentId !== undefined) {
-        store.markLoaded(agentId, CONTRACT_SLOT);
-        for (const language of languages) {
-          store.markLoaded(agentId, language);
+      try {
+        let content: string;
+        if (
+          !force
+          && agentId !== undefined
+          && contractAlreadyActive
+          && missingLanguages.length === 0
+        ) {
+          content = `Sideroom guidelines already active for ${languages.join(', ')}. Follow the loaded contract and language rules.`;
+        } else {
+          const toLoad = missingLanguages.length > 0 ? missingLanguages : languages;
+          const base = loadContent({
+            guides,
+            languages: toLoad,
+            includeContract: !contractAlreadyActive,
+          });
+          const localSections = await readLocalSections({
+            readLocalGuide,
+            exec,
+            languages: toLoad,
+            includeContract: !contractAlreadyActive,
+          });
+          content = localSections.length === 0
+            ? base
+            : [base, ...localSections].filter((part) => part !== '').join('\n\n---\n\n');
+        }
+
+        if (agentId !== undefined) {
+          store.markLoaded(agentId, CONTRACT_SLOT);
+          for (const language of languages) {
+            store.markLoaded(agentId, language);
+          }
+        }
+        return {
+          language: languages[0],
+          languages,
+          content,
+        };
+      } finally {
+        if (reservedContract && agentId !== undefined) {
+          inflightContract.delete(agentId);
         }
       }
-      return Promise.resolve({
-        language: languages[0],
-        languages,
-        content,
-      });
     },
     presentCall: (args) => {
       const paths = targetPathsOf(args);

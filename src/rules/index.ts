@@ -33,7 +33,16 @@ export function collectFindings(context: CheckContext): Finding[] {
 
 export { evaluate } from '@/rules/policy.js';
 export type { Breaker, EvaluateInput, Evaluation } from '@/rules/policy.js';
-export { blockedReason, describeFinding, notesText } from '@/rules/report.js';
+export {
+  blockedFilesReason,
+  blockedReason,
+  describeFinding,
+  notesText,
+} from '@/rules/report.js';
+export type {
+  BlockedFileEntry,
+  BlockedFilesReasonInput,
+} from '@/rules/report.js';
 export { RULES, RULE_IDS } from '@/rules/types.js';
 export type {
   CheckContext,

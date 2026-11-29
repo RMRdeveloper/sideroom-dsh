@@ -31,26 +31,30 @@ prose and artifact enforcement). The persona guide itself is packaged and regist
 ### Guidelines gate
 
 Before the first mutation of a turn, the agent calls `sideroom_guidelines` with a target path. The tool
-returns the shared contract plus the guide for that language and unlocks the mutation tools for the turn.
-Only that tool counts: a full `read` of the packaged asset is not observed, and a failed or partial load
-does not unlock anything. The loaded set resets when the turn changes, so a new turn starts clean.
+returns the 20 canonical rules plus the compact idiomatic guide for that language (and any project-local
+extensions in `.dsh/sideroom/guidelines.md` or `.dsh/sideroom/languages/<guide>.md`) and unlocks the
+mutation tools for the turn. Only that tool counts: a full `read` of the packaged asset is not observed,
+and a failed or partial load does not unlock anything. The loaded set resets when `ttlTurns` expires or
+when the session compacts, clears, or resumes (`force: true` reloads the contract on demand).
 
 `apply_patch` and `str_replace_editor` use the same gate and rules. A multi-file patch lists every target
-whose guide is missing, and a blocking line names the file it came from.
+whose guide is missing, and blocking violations are reported across every offending file in one rejection.
 
 Unrecognized languages get the contract only. Set `guidelines.gateUnrecognized: true` to gate them too;
 the rules still run only for known languages.
 
 ### Rules
 
-Only the added lines are inspected. Three rules block; the rest are notes appended to the tool result:
+Only the added lines are inspected, computed with positional diffing so unchanged surrounding context is
+not re-flagged. Three rules block; the rest are notes appended to the tool result (or attached as
+`additionalContexts` in Programmatic Tool Calling and `value`-bearing tool results):
 
 - Block: braced conditionals, explicit `any`, swallowed errors.
 - Note: clear names, stale comments, commented-out code, debug artifacts, suppressed type errors
   (`@ts-ignore` and `@ts-nocheck`; `@ts-expect-error` is allowed).
 
-Strings and comments are masked before the TypeScript checks, so `'any'`, `anyValue`, and a comment that
-mentions `@ts-ignore` do not count. A rule that blocks `degradeAfter` times in a turn becomes a note until
+Strings and comments are masked before the checks, so `'any'`, `anyValue`, and a comment that
+mentions `@ts-ignore` do not count. A rule that blocks `degradeAfter` calls in a turn becomes a note until
 `resetAfter` clean checks, so the agent cannot dead-lock on one rule.
 
 `apply_patch` checks the lines its hunks add, per file. `str_replace_editor` checks `create`, `str_replace`,
@@ -58,10 +62,11 @@ and `insert`; `view` is not a mutation.
 
 ### Review
 
-After a successful mutation, the next turn end sends one steering message: re-check every changed file
-against the loaded guide and run the relevant formatter, linter, type checks, and tests. It fires once per
-turn. When `checks` observed a green run of the detected command after the latest mutation in that
-directory, the review reuses it instead of asking for a rerun.
+After a successful mutation, turn end sends a steering message (up to `review.maxPasses`, or capped by
+`review.subagents` for subagents): re-check every changed file against the loaded guide, address any
+remaining mechanical notes, and run the relevant formatter, linter, type checks, and tests. When `checks`
+observed a green run of the detected command after the latest mutation in that directory, the review
+reuses it instead of asking for a rerun; when the latest run failed, the review names the failed check.
 
 The review is skipped when the turn is aborted, and it is cleared when the next turn starts, so a mutation
 from an earlier turn never produces a late review.
@@ -72,10 +77,12 @@ The tracker detects the project command from `package.json` and the lockfile (`c
 `typecheck` → `types`), `pytest -q` from `pyproject.toml`, `setup.py`, or `pytest.ini`, `go test ./...` from
 `go.mod`, `cargo test` from `Cargo.toml`, and `make check` from a `Makefile`.
 
-A result turns green only when the shell text matches the detected command exactly after collapsing
-horizontal whitespace, in that directory, and the command started after the latest mutation there. Extra
-arguments, `cd other && ...`, newlines, and joined commands are not confirmed. A failed rerun clears green,
-and a mutation invalidates it. State is kept per directory; a new turn forgets it.
+A result turns green only when the shell command matches the detected command (or a direct equivalent such
+as `npm test`/`npm run test`, `bun test`/`bun run test`, or `pytest`/`uv run pytest`/`poetry run pytest`),
+ran in that directory (respecting shell `workdir`), completed cleanly in the foreground (`exitCode === 0`,
+not timed out or backgrounded), and started after the latest mutation there. Extra arguments,
+`cd other && ...`, newlines, and joined commands are not confirmed. A failed rerun marks the check failed,
+a mutation invalidates green (and re-detects after `package.json` edits), and a new turn resets state.
 
 ### Jev review
 
@@ -136,10 +143,16 @@ The bundle patch ships these defaults:
             - suppressed-type-errors
           degradeAfter: 3
           resetAfter: 5
-        review: { enabled: true, maxPasses: 2, skipWhenVerified: false }
+        review: { enabled: true, maxPasses: 2, skipWhenVerified: false, subagents: once }
         prompt: { contract: true, explain: true }
         checks: { enabled: true }
-        skills: { enabled: true, packaged: true, monorepo: true, maxDepth: 3 }
+        skills:
+          enabled: true
+          packaged: true
+          monorepo: true
+          maxDepth: 3
+          include: []
+          exclude: []
         jev:
           enabled: false
           keyEnv: TYPESAFE_API_KEY
@@ -200,9 +213,11 @@ Husky `pre-commit` hook chains `lint-staged`, `npm run check`, and `npm run muta
 commit: staged `.ts` and `.mjs` files are fixed first, and the commit lands only when the type check, the
 lint, the tests, the pack check, and the mutation run all pass.
 
-`npm run check` runs the type check, the lint, the tests, and then `check:pack`, which packs the tarball
-the way `npm publish` would, asserts the file list, the patch row name, the locales, the icon and
-`engines.dsh`, and loads the entry point from the extracted tarball.
+`npm run check` runs the type check, the lint, the tests, `check:skills` (frontmatter,
+routing metadata, links, examples, and host alignment for every packaged skill), and then
+`check:pack`, which packs the tarball the way `npm publish` would, asserts the file list,
+the patch row name, the locales, the icon and `engines.dsh`, and loads the entry point
+from the extracted tarball.
 
 ## Releasing
 

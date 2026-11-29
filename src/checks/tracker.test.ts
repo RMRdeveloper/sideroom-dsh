@@ -545,3 +545,55 @@ test('an aborted signal skips shell start and refresh', async () => {
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('pending shell outcomes leave status unknown without turning green or failed', async () => {
+  const directory = await fixtureDirectory();
+  try {
+    const tracker = createCheckTracker();
+    tracker.beginTurn('agent-1', 1);
+    await tracker.startShell({
+      agentId: 'agent-1',
+      callId: 'bg-1',
+      cwd: directory,
+      commandLine: 'pnpm check',
+    });
+    tracker.observeShell({
+      agentId: 'agent-1',
+      callId: 'bg-1',
+      cwd: directory,
+      outcome: 'pending',
+    });
+    assert.deepEqual(tracker.statusOf('agent-1', directory), {
+      command: 'pnpm check',
+      green: false,
+    });
+    assert.deepEqual(tracker.outcomeOf('agent-1', directory), {
+      command: 'pnpm check',
+      status: 'unknown',
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('refresh redetects the project command after a mutation changes package.json', async () => {
+  const directory = await fixtureDirectory();
+  try {
+    const tracker = createCheckTracker();
+    tracker.beginTurn('agent-1', 1);
+    await tracker.refresh({ agentId: 'agent-1', cwd: directory });
+    assert.equal(tracker.statusOf('agent-1', directory).command, 'pnpm check');
+
+    await writeFile(
+      join(directory, 'package.json'),
+      JSON.stringify({ scripts: { test: 'node --test' } }),
+    );
+    tracker.observeMutation('agent-1', directory);
+    assert.equal(tracker.statusOf('agent-1', directory).command, 'pnpm check');
+
+    await tracker.refresh({ agentId: 'agent-1', cwd: directory });
+    assert.equal(tracker.statusOf('agent-1', directory).command, 'pnpm test');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

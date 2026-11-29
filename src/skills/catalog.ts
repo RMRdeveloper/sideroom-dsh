@@ -46,20 +46,27 @@ export function createSkillCatalog(packageRoot: string): SkillRegistration[] {
     if (description === undefined) {
       continue;
     }
+    const whenToUse = parsed.fields.whenToUse;
     registrations.push({
       name,
       description,
+      ...(whenToUse !== undefined && whenToUse !== '' ? { whenToUse } : {}),
+      ...(parsed.metadata !== undefined ? { metadata: parsed.metadata } : {}),
       content: parsed.body.trim(),
       path: file,
       source: 'bundled',
       resourceBase: { kind: 'directory', path: skillDirectory },
       invocation: {
-        modelInvocable: !booleanField(
-          parsed.fields,
-          'disable-model-invocation',
-          false,
-        ),
-        userInvocable: booleanField(parsed.fields, 'user-invocable', true),
+        modelInvocable: !booleanField({
+          fields: parsed.fields,
+          key: 'disable-model-invocation',
+          fallback: false,
+        }),
+        userInvocable: booleanField({
+          fields: parsed.fields,
+          key: 'user-invocable',
+          fallback: true,
+        }),
       },
     });
   }

@@ -35,3 +35,19 @@ only inspects a smaller function is not redundant by that reason alone.
 
 New tests assert observable outcomes through the interface. A test that must change when
 the implementation changes is testing past the interface, which is the seam to revisit.
+
+## Worked example
+
+**Before (shallow chain):** `OrderController` calls `OrderValidator.validate()`, then
+`PriceCalculator.total()`, then `InventoryClient.reserve()`, then `OrderRepo.save()`.
+Four modules expose internal DTOs; every caller and unit test mocks three collaborators
+and breaks whenever an intermediate step moves.
+
+**After (one deep module at a real seam):** `createOrder({ input, inventory, store })`
+owns validation, pricing, reservation, and persistence behind one entry point.
+- `PriceCalculator` and `OrderValidator` are **in-process** dependencies: merge them
+  inside the module implementation rather than exposing separate public seams.
+- `InventoryClient` is **remote but owned**: keep an `InventoryPort` at the seam with
+  an HTTP adapter in production and an in-memory adapter in tests.
+- `OrderRepo` is **local-substitutable** (in-memory store or local DB stand-in): test
+  directly through `createOrder()`'s interface and delete the old pass-through mocks.

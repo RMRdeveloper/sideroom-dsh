@@ -63,29 +63,92 @@ export interface AdaptedPromptSection {
   interpolate: false;
 }
 
+export function isSubagent(agent: unknown): boolean {
+  const origin = (
+    agent as { session?: { header?: { origin?: unknown } } } | undefined
+  )?.session?.header?.origin;
+  return origin === 'subagent';
+}
+
+export function hasToolLookup(ctx: Context): boolean {
+  const tools = ctx.tools as ToolLookupService | undefined;
+  return typeof tools?.get === 'function';
+}
+
+export function hasVisibleMutationTool({
+  ctx,
+  scope,
+  toolSet,
+}: {
+  ctx: Context;
+  scope?: unknown;
+  toolSet?: ResolvedToolSet;
+}): boolean {
+  const tools = ctx.tools as ToolLookupService | undefined;
+  if (typeof tools?.get !== 'function') {
+    return true;
+  }
+  return MUTATION_TOOL_NAMES.some(
+    (toolName) => tools.get?.(toolName, scope, toolSet) !== undefined,
+  );
+}
+
+interface VisibleSectionInput {
+  ctx: Context;
+  text: string;
+  assembleContext: AssembleContext;
+}
+
+function visibleSectionText({
+  ctx,
+  text,
+  assembleContext,
+}: VisibleSectionInput): string {
+  const toolSet = (assembleContext as { toolSet?: ResolvedToolSet }).toolSet;
+  if (toolSet === undefined) {
+    return text;
+  }
+  const visible = hasVisibleMutationTool({
+    ctx,
+    scope: assembleContext.scope,
+    toolSet,
+  });
+  return visible ? text : '';
+}
+
 export function adaptPromptSection(
   ctx: Context,
   section: PromptSection,
 ): AdaptedPromptSection {
-  const tools = ctx.tools as ToolLookupService;
-  if (section.name !== 'sideroom.contract' || typeof tools.get !== 'function') {
+  if (section.name === 'sideroom.explain') {
+    return {
+      name: section.name,
+      order: section.order,
+      interpolate: section.interpolate,
+      text: (assembleContext: AssembleContext): string => {
+        if (isSubagent((assembleContext as { agent?: unknown }).agent)) {
+          return '';
+        }
+        if (!hasToolLookup(ctx)) {
+          return section.text;
+        }
+        return visibleSectionText({
+          ctx,
+          text: section.text,
+          assembleContext,
+        });
+      },
+    };
+  }
+  if (section.name !== 'sideroom.contract' || !hasToolLookup(ctx)) {
     return section;
   }
   return {
     name: section.name,
     order: section.order,
     interpolate: section.interpolate,
-    text: (assembleContext: AssembleContext): string => {
-      const toolSet = (assembleContext as { toolSet?: ResolvedToolSet }).toolSet;
-      if (toolSet === undefined) {
-        return section.text;
-      }
-      const hasMutation = MUTATION_TOOL_NAMES.some(
-        (toolName) =>
-          tools.get?.(toolName, assembleContext.scope, toolSet) !== undefined,
-      );
-      return hasMutation ? section.text : '';
-    },
+    text: (assembleContext: AssembleContext): string =>
+      visibleSectionText({ ctx, text: section.text, assembleContext }),
   };
 }
 
