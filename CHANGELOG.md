@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.2
+
+### Patch Changes
+
+- bfbf51c: Split mutation-capability visibility into separate step-declaration and registry-lookup adapters, and rename the predicate so its contract matches the DSH 0.2 and 0.3 visibility sources it reads.
+
 ## 0.7.1
 
 ### Patch Changes
