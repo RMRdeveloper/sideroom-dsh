@@ -1,4 +1,3 @@
-import { readdir, readFile, lstat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type {
   SkillCandidate,
@@ -8,7 +7,11 @@ import type {
   SkillProviderControl,
   SkillProviderObservation,
 } from '@deepseek-ai/dsh-skill';
-import { isMissingPathError } from '@/errors.js';
+import {
+  isFileIfPresent,
+  readDirectoryIfPresent,
+  readTextIfPresent,
+} from '@/fs-read.js';
 import { booleanField, parseFrontmatter } from '@/skills/frontmatter.js';
 
 const PROVIDER_NAME = 'sideroom-monorepo';
@@ -39,15 +42,7 @@ interface DirectoryAtDepth {
 }
 
 async function childDirectories(directory: string): Promise<string[]> {
-  let entries;
-  try {
-    entries = await readdir(directory, { withFileTypes: true });
-  } catch (error) {
-    if (isMissingPathError(error)) {
-      return [];
-    }
-    throw new Error(`sideroom-dsh: cannot list ${directory}`, { cause: error });
-  }
+  const entries = await readDirectoryIfPresent(directory);
   const children: string[] = [];
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.isSymbolicLink()) {
@@ -96,17 +91,7 @@ async function directoriesAtDepth({
 }
 
 async function skillFiles(skillsDirectory: string): Promise<string[]> {
-  let entries;
-  try {
-    entries = await readdir(skillsDirectory, { withFileTypes: true });
-  } catch (error) {
-    if (isMissingPathError(error)) {
-      return [];
-    }
-    throw new Error(`sideroom-dsh: cannot list ${skillsDirectory}`, {
-      cause: error,
-    });
-  }
+  const entries = await readDirectoryIfPresent(skillsDirectory);
   const files: string[] = [];
   for (const entry of entries) {
     if (entry.isFile() && entry.name.endsWith('.md')) {
@@ -117,42 +102,19 @@ async function skillFiles(skillsDirectory: string): Promise<string[]> {
       continue;
     }
     const bundle = join(skillsDirectory, entry.name, 'SKILL.md');
-    try {
-      const stats = await lstat(bundle);
-      if (stats.isFile()) {
-        files.push(bundle);
-      }
-    } catch (error) {
-      if (isMissingPathError(error)) {
-        continue;
-      }
-      throw new Error(`sideroom-dsh: cannot inspect ${bundle}`, {
-        cause: error,
-      });
+    if (await isFileIfPresent(bundle)) {
+      files.push(bundle);
     }
   }
   return files;
-}
-
-async function readSkillFile(file: string): Promise<string | null> {
-  try {
-    return await readFile(file, 'utf8');
-  } catch (error) {
-    if (isMissingPathError(error)) {
-      return null;
-    }
-    throw new Error(`sideroom-dsh: cannot read skill file ${file}`, {
-      cause: error,
-    });
-  }
 }
 
 async function candidateFor(
   file: string,
   rank: number,
 ): Promise<SkillCandidate | null> {
-  const text = await readSkillFile(file);
-  if (text === null) {
+  const text = await readTextIfPresent(file);
+  if (text === undefined) {
     return null;
   }
   const parsed = parseFrontmatter(text);
@@ -230,8 +192,8 @@ export function createMonorepoProvider(
 
     async get(candidate: SkillCandidate): Promise<SkillDefinition | undefined> {
       const locator = candidate.locator as Locator;
-      const text = await readSkillFile(locator.path);
-      if (text === null) {
+      const text = await readTextIfPresent(locator.path);
+      if (text === undefined) {
         return undefined;
       }
       const parsed = parseFrontmatter(text);

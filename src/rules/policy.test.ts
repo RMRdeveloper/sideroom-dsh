@@ -22,6 +22,7 @@ function breakerFrom(
 const POLICY: RulePolicy = {
   blocking: ['braced-conditionals'],
   notes: [],
+  hints: [],
   degradeAfter: 3,
   resetAfter: 5,
 };
@@ -73,13 +74,14 @@ test('the breaker resets after five clean checks', () => {
 const MIXED: RulePolicy = {
   blocking: ['braced-conditionals'],
   notes: ['clear-names'],
+  hints: [],
   degradeAfter: 3,
   resetAfter: 5,
 };
 
 function clearName(): Finding[] {
   return collectFindings({
-    lines: ['const data = 1;'],
+    lines: ['const temp = 1;'],
     language: 'javascript',
   });
 }
@@ -178,4 +180,32 @@ test('multiple blocking findings in one call count as a single attempt', () => {
   assert.equal(second.notes.length, 2);
   assert.equal(second.notes[0].degraded, true);
   assert.equal(second.notes[1].degraded, true);
+});
+
+test('a rule configured in hints returns an advisory note', () => {
+  const counters = new Map<string, Counter>();
+  const config: RulePolicy = {
+    blocking: ['braced-conditionals'],
+    notes: ['debug-artifacts'],
+    hints: ['clear-names'],
+    degradeAfter: 3,
+    resetAfter: 5,
+  };
+  const outcome = evaluate({
+    findings: [...clearName(), ...debugLine()],
+    config,
+    breaker: breakerFrom(counters),
+    agentId: 'a',
+  });
+  assert.equal(outcome.blocks.length, 0);
+  assert.deepEqual(
+    outcome.notes.map((finding) => ({
+      rule: finding.rule,
+      advisory: finding.advisory === true,
+    })),
+    [
+      { rule: 'clear-names', advisory: true },
+      { rule: 'debug-artifacts', advisory: false },
+    ],
+  );
 });

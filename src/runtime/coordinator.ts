@@ -5,22 +5,19 @@ import type {
   ToolExecution,
   ToolExecutionResult,
 } from '@deepseek-ai/dsh-tools';
-import type { CheckTracker } from '@/checks/tracker.js';
 import type { SideroomConfig } from '@/config.js';
 import { stringArgument } from '@/dsh/arguments.js';
 import {
   isPlanApprovedResult,
   isPlanRevisionResult,
-  shellOutcomeOf,
-  shellWorkingDirectoryOf,
 } from '@/dsh/execution.js';
 import { isSubagent } from '@/dsh/services.js';
 import {
   ASK_USER_QUESTION_TOOL,
   EXIT_PLAN_MODE_TOOL,
   TODO_WRITE_TOOL,
-  isShellTool,
 } from '@/dsh/tool-names.js';
+import { detectTestSetup } from '@/test-setup.js';
 import type { Jev } from '@/jev/index.js';
 import { formatJevNotes } from '@/jev/model.js';
 import { formatPlanNotes } from '@/jev/plan.js';
@@ -40,13 +37,15 @@ import type { MutationInspector } from '@/mutations/inspector.js';
 import type { PendingNote, PendingNotes } from '@/mutations/pending-notes.js';
 import { reportError, type WarningSink } from '@/report.js';
 import {
+  collectReviewSignals,
+  needsTestSetup,
   notesMessage,
   reviewMessage,
   reviewText,
-  type DirectoryReviewCheck,
+  shouldFireCodeReview,
 } from '@/review.js';
 import { notesText } from '@/rules/report.js';
-import type { RunStore } from '@/state/store.js';
+import type { ReviewMutation, RunStore } from '@/state/store.js';
 
 interface NoteAddition {
   text: string;
@@ -88,12 +87,12 @@ export interface TurnStopInput {
 export interface TurnCoordinatorDeps {
   settings: SideroomConfig;
   store: RunStore;
-  checks: CheckTracker;
   notes: PendingNotes;
   inspector: MutationInspector;
   jev: Jev;
   inspectMutation: (exec: ToolExecution) => Promise<MutationInspection | null>;
   workingDirectoryOf: (exec: ToolExecution) => string;
+  hasTestSetup?: (cwd: string) => Promise<boolean>;
   warn: WarningSink;
 }
 
@@ -115,21 +114,24 @@ function isAborted(signal: AbortSignal | undefined): boolean {
 export function createTurnCoordinator({
   settings,
   store,
-  checks,
   notes,
   inspector,
   jev,
   inspectMutation,
   workingDirectoryOf,
+  hasTestSetup = detectTestSetup,
   warn,
 }: TurnCoordinatorDeps): TurnCoordinator {
   const previousTodos = new Map<string, ReturnType<typeof readTodoList>>();
-  const pendingPaths = new Map<string, { agentId: string; paths: string[] }>();
+  const pendingMutations = new Map<
+    string,
+    { agentId: string; mutations: ReviewMutation[] }
+  >();
 
-  function clearPendingPathsForAgent(agentId: string): void {
-    for (const [callId, entry] of pendingPaths) {
+  function clearPendingMutationsForAgent(agentId: string): void {
+    for (const [callId, entry] of pendingMutations) {
       if (entry.agentId === agentId) {
-        pendingPaths.delete(callId);
+        pendingMutations.delete(callId);
       }
     }
   }
@@ -137,7 +139,6 @@ export function createTurnCoordinator({
   function beginStep({ agentId, turn }: StepStartInput): void {
     if (agentId !== undefined) {
       store.beginTurn(agentId, turn);
-      checks.beginTurn(agentId, turn);
       jev.beginTurn(agentId, turn);
       notes.beginTurn(agentId, turn);
       return;
@@ -151,11 +152,10 @@ export function createTurnCoordinator({
 
   function disposeAgent(agentId: string): void {
     store.forgetAgent(agentId);
-    checks.forgetAgent(agentId);
     jev.forgetAgent(agentId);
     notes.forgetAgent(agentId);
     previousTodos.delete(agentId);
-    clearPendingPathsForAgent(agentId);
+    clearPendingMutationsForAgent(agentId);
   }
 
   async function beforeTool({
@@ -175,13 +175,16 @@ export function createTurnCoordinator({
         if (denial !== null) {
           return denial;
         }
-        const paths = inspection.changes
-          .map((change) => change.path)
-          .filter((path) => path !== '');
-        if (paths.length > 0) {
-          pendingPaths.set(inspection.callId, {
+        const mutations: ReviewMutation[] = inspection.changes
+          .filter((change) => change.path !== '')
+          .map((change) => ({
+            path: change.path,
+            addedLines: change.added.length,
+          }));
+        if (mutations.length > 0) {
+          pendingMutations.set(inspection.callId, {
             agentId: inspection.agentId,
-            paths,
+            mutations,
           });
         }
         if (settings.review.enabled) {
@@ -192,22 +195,6 @@ export function createTurnCoordinator({
             changes: inspection.changes,
           });
         }
-      } else if (
-        exec.agent !== undefined
-        && settings.checks.enabled
-        && isShellTool(exec.name)
-      ) {
-        const shellCwd = shellWorkingDirectoryOf({
-          baseCwd: workingDirectoryOf(exec),
-          args: exec.arguments,
-        });
-        await checks.startShell({
-          agentId: String(exec.agent.id),
-          callId: String(exec.callId),
-          cwd: shellCwd,
-          commandLine: stringArgument(exec.arguments, 'command'),
-          signal: exec.signal,
-        });
       }
     } catch (error) {
       reportError(error, warn);
@@ -225,10 +212,10 @@ export function createTurnCoordinator({
   }: AfterToolInput): Promise<PostToolDecision> {
     const callId = String(exec.callId);
     const pending = notes.take(callId);
-    const touchedPaths = pendingPaths.get(callId)?.paths ?? [];
-    pendingPaths.delete(callId);
+    const touchedMutations = pendingMutations.get(callId)?.mutations ?? [];
+    pendingMutations.delete(callId);
     try {
-      return await augment({ exec, result, decision, pending, touchedPaths });
+      return await augment({ exec, result, decision, pending, touchedMutations });
     } catch (error) {
       reportError(error, warn);
       return decision;
@@ -240,13 +227,13 @@ export function createTurnCoordinator({
     result,
     decision,
     pending,
-    touchedPaths,
+    touchedMutations,
   }: {
     exec: ToolExecution;
     result: Readonly<ToolExecutionResult>;
     decision: PostToolDecision;
     pending: PendingNote[] | undefined;
-    touchedPaths: readonly string[];
+    touchedMutations: readonly ReviewMutation[];
   }): Promise<PostToolDecision> {
     const agentId = exec.agent === undefined ? null : String(exec.agent.id);
     const mutation = isMutationCall(exec.name, exec.arguments);
@@ -268,12 +255,10 @@ export function createTurnCoordinator({
       await recordToolOutcome({
         agentId,
         callId: String(exec.callId),
-        exec,
-        result,
         cwd,
         mutation,
         succeeded,
-        touchedPaths,
+        touchedMutations,
         pending,
       });
     }
@@ -349,53 +334,36 @@ export function createTurnCoordinator({
   async function recordToolOutcome({
     agentId,
     callId,
-    exec,
-    result,
     cwd,
     mutation,
     succeeded,
-    touchedPaths,
+    touchedMutations,
     pending,
   }: {
     agentId: string;
     callId: string;
-    exec: ToolExecution;
-    result: Readonly<ToolExecutionResult>;
     cwd: string;
     mutation: boolean;
     succeeded: boolean;
-    touchedPaths: readonly string[];
+    touchedMutations: readonly ReviewMutation[];
     pending: PendingNote[] | undefined;
   }): Promise<void> {
-    if (settings.checks.enabled) {
-      if (mutation) {
-        if (succeeded) {
-          checks.observeMutation(agentId, cwd);
-        }
-      } else if (isShellTool(exec.name)) {
-        const parsed = shellOutcomeOf(result);
-        const shellCwd
-          = parsed.cwd
-            ?? shellWorkingDirectoryOf({ baseCwd: cwd, args: exec.arguments });
-        checks.observeShell({
-          agentId,
-          callId,
-          cwd: shellCwd,
-          outcome: parsed.outcome,
-        });
-      }
-    }
     if (mutation && succeeded) {
-      for (const path of touchedPaths) {
-        store.clearOpenNotes(agentId, path);
+      for (const touched of touchedMutations) {
+        store.clearOpenNotes(agentId, touched.path);
       }
       if (pending !== undefined) {
         for (const entry of pending) {
-          store.recordOpenNotes({
-            agentId,
-            target: entry.target,
-            rules: entry.notes.map((finding) => finding.rule),
-          });
+          const actionable = entry.notes
+            .filter((finding) => finding.advisory !== true)
+            .map((finding) => finding.rule);
+          if (actionable.length > 0) {
+            store.recordOpenNotes({
+              agentId,
+              target: entry.target,
+              rules: actionable,
+            });
+          }
         }
       }
     }
@@ -403,7 +371,7 @@ export function createTurnCoordinator({
       return;
     }
     if (succeeded) {
-      store.armReview({ agentId, cwd, files: touchedPaths });
+      store.armReview({ agentId, cwd, mutations: touchedMutations });
     }
     await completeMutation({ agentId, callId, cwd, succeeded });
   }
@@ -435,7 +403,11 @@ export function createTurnCoordinator({
     succeeded: boolean;
   }): Promise<NoteAddition[]> {
     const loads: NoteLoad[] = [];
-    if (exec.name === ASK_USER_QUESTION_TOOL && succeeded) {
+    if (
+      exec.name === ASK_USER_QUESTION_TOOL
+      && succeeded
+      && settings.jev.reviewQuestions
+    ) {
       loads.push({
         summary: 'Sideroom Jev questionnaire review',
         load: async () => {
@@ -452,7 +424,11 @@ export function createTurnCoordinator({
         },
       });
     }
-    if (exec.name === TODO_WRITE_TOOL && succeeded) {
+    if (
+      exec.name === TODO_WRITE_TOOL
+      && succeeded
+      && settings.jev.reviewWorkflows
+    ) {
       loads.push({
         summary: 'Sideroom Jev task review',
         load: async () => {
@@ -465,14 +441,12 @@ export function createTurnCoordinator({
             nextTodos,
           );
           previousTodos.set(agentId, nextTodos);
-          const check = checks.outcomeOf(agentId, cwd);
-          if (completed.length === 0 || check.status !== 'failed') {
+          if (completed.length === 0) {
             return undefined;
           }
           const found = await jev.reviewTodos({
             agentId,
             items: completed,
-            check,
             signal: exec.signal,
           });
           return found.length > 0 ? formatTodoNotes(found) : undefined;
@@ -519,35 +493,26 @@ export function createTurnCoordinator({
     }
   }
 
-  async function refreshAllChecks({
-    agentId,
-    cwds,
-    signal,
-  }: {
-    agentId: string;
-    cwds: readonly string[];
-    signal: AbortSignal;
-  }): Promise<void> {
-    if (!settings.checks.enabled) {
-      return;
-    }
-    await Promise.all(
-      cwds.map(async (cwd) => {
-        try {
-          await checks.refresh({ agentId, cwd, signal });
-        } catch (error) {
-          reportError(error, warn);
-        }
-      }),
-    );
-  }
-
   async function drainJev(signal: AbortSignal): Promise<void> {
     try {
       await jev.drain(settings.jev.timeoutMs + 500, signal);
     } catch (error) {
       reportError(error, warn);
     }
+  }
+
+  async function anyTestSetup(cwds: readonly string[]): Promise<boolean> {
+    const results = await Promise.all(
+      cwds.map(async (cwd) => {
+        try {
+          return await hasTestSetup(cwd);
+        } catch (error) {
+          reportError(error, warn);
+          return false;
+        }
+      }),
+    );
+    return results.some((found) => found);
   }
 
   async function beforeTurnStop({
@@ -567,48 +532,51 @@ export function createTurnCoordinator({
     if (pending === null || signal.aborted) {
       return;
     }
-    await Promise.all([
-      refreshAllChecks({ agentId, cwds: pending.cwds, signal }),
-      drainJev(signal),
-    ]);
+    await drainJev(signal);
     if (signal.aborted) {
       return;
     }
-    const directoryChecks: DirectoryReviewCheck[] = pending.cwds.map((cwd) => ({
-      cwd,
-      ...checks.statusOf(agentId, cwd),
-      status: checks.outcomeOf(agentId, cwd).status,
-    }));
     const jevNotes = jev.notesFor(agentId);
-    jev.recordDelivered(agentId, jevNotes);
-    store.markReviewSent(agentId);
-
-    const allVerified = directoryChecks.every(
-      (entry) => entry.command !== null && entry.green,
-    );
-    if (
-      settings.review.skipWhenVerified
-      && allVerified
-      && jevNotes.length === 0
-      && pending.degradedRules.length === 0
-      && pending.openNotes.length === 0
-    ) {
+    const semanticReviewed = jev.hasReviewed(agentId, pending.sourceFiles);
+    const hasTests = needsTestSetup({
+      sourceFiles: pending.sourceFiles,
+      mutatedTest: pending.mutatedTest,
+      addedSourceLines: pending.addedSourceLines,
+      settings: settings.review,
+    })
+      ? await anyTestSetup(pending.cwds)
+      : false;
+    if (signal.aborted) {
+      return;
+    }
+    const signals = collectReviewSignals({
+      sourceFiles: pending.sourceFiles,
+      mutatedTest: pending.mutatedTest,
+      addedSourceLines: pending.addedSourceLines,
+      hasTests,
+      openNotes: pending.openNotes,
+      degradedRules: pending.degradedRules,
+      hasJevNotes: jevNotes.length > 0,
+      semanticReviewed,
+      settings: settings.review,
+    });
+    if (!shouldFireCodeReview(signals, settings.review)) {
+      store.clearPendingReview(agentId);
       return;
     }
 
+    jev.recordDelivered(agentId, jevNotes);
+    store.markReviewSent(agentId);
     const jevText = jevNotes.length > 0 ? formatJevNotes(jevNotes) : undefined;
-    const primaryCheck = {
-      ...checks.statusOf(agentId, pending.cwd),
-      status: checks.outcomeOf(agentId, pending.cwd).status,
-    };
     try {
       agent.steer(
         reviewMessage(
-          reviewText(primaryCheck, jevText, {
-            checks: directoryChecks,
+          reviewText({
             files: pending.files,
             degradedRules: pending.degradedRules,
             openNotes: pending.openNotes,
+            signals,
+            jevNotes: jevText,
           }),
         ),
       );
@@ -626,7 +594,7 @@ export function createTurnCoordinator({
     beforeTurnStop,
     reportJev: () => jev.report(),
     dispose: () => {
-      pendingPaths.clear();
+      pendingMutations.clear();
       jev.cancel();
     },
   };

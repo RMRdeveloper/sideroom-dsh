@@ -1,6 +1,6 @@
 ---
 name: sideroom-user-stories
-description: Write, split or review a user story and its acceptance criteria. Use when a settled decision needs to become a story for product, development and QA.
+description: Write, split or review a user story and its acceptance criteria from settled decisions. Text only unless publication is requested.
 whenToUse: Use when a settled product or technical decision needs to become a user story, bug report, story split, or acceptance-criteria review. Do not use to explore unresolved requirements first (use sideroom-grill).
 license: MIT
 metadata:

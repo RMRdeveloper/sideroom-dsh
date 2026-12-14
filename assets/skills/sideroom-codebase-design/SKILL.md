@@ -12,6 +12,8 @@ metadata:
 Design **deep modules**: a lot of behavior behind a small interface, at a clean seam,
 testable through that interface. Use these words wherever code is designed or
 restructured, and use them exactly: a synonym costs the reader the definition again.
+Design comparison produces text recommendations only and does not authorize code edits
+on its own.
 
 ## The terms
 

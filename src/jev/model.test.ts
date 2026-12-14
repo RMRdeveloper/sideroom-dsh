@@ -7,7 +7,6 @@ import {
   formatFindingNote,
   formatJevNotes,
   isReviewablePath,
-  isTestPath,
   JEV_GATE_QUESTION,
   JEV_RULES,
   parseEnvelope,
@@ -266,18 +265,6 @@ test('the finding key combines the path and the rule', () => {
   assert.equal(findingKey('src/app.ts', 'fail-fast'), 'src/app.ts#fail-fast');
 });
 
-test('test paths follow every supported convention', () => {
-  assert.equal(isTestPath('src/app.test.ts'), true);
-  assert.equal(isTestPath('src/app.spec.ts'), true);
-  assert.equal(isTestPath('src/app_test.py'), true);
-  assert.equal(isTestPath('src/test_app.py'), true);
-  assert.equal(isTestPath('src/__tests__/app.ts'), true);
-  assert.equal(isTestPath('src/tests/app.ts'), true);
-  assert.equal(isTestPath('src/AppTest.java'), true);
-  assert.equal(isTestPath('src/latest.ts'), false);
-  assert.equal(isTestPath('src/contest.ts'), false);
-});
-
 test('test quality runs for a changed test with supplied production', () => {
   const request = buildRequestBody(
     stateWith({
@@ -360,4 +347,65 @@ test('a state over 32k but under 64k is refused', () => {
 test('an envelope without a model keeps it undefined', () => {
   const parsed = parseEnvelope('{"answers":{}}');
   assert.equal(parsed?.model, undefined);
+});
+
+test('findings with the same probability are ordered by rule id', () => {
+  const parsed = parseEnvelope(
+    envelope({
+      'would-reject': { noul: 0.9 },
+      'test-quality': { noul: 0.9 },
+      'fail-fast': { noul: 0.9 },
+    }),
+  );
+  const findings = readFindings({
+    envelope: parsed ?? { model: undefined, answers: undefined },
+    asked: new Set(['test-quality', 'fail-fast']),
+    cutoff: 0.8,
+    gate: 0.6,
+  });
+  assert.deepEqual(
+    findings.map((finding) => finding.ruleId),
+    ['fail-fast', 'test-quality'],
+  );
+});
+
+test('an out-of-range probability is ignored for the gate and for a rule', () => {
+  const invalidGate = parseEnvelope(
+    envelope({
+      'would-reject': { noul: 1.5 },
+      'fail-fast': { noul: 0.9 },
+    }),
+  );
+  assert.deepEqual(
+    readFindings({
+      envelope: invalidGate ?? { model: undefined, answers: undefined },
+      asked: new Set(['fail-fast']),
+      cutoff: 0.8,
+      gate: 0.6,
+    }),
+    [],
+  );
+  const invalidRule = parseEnvelope(
+    envelope({
+      'would-reject': { noul: 0.9 },
+      'fail-fast': { noul: -0.2 },
+    }),
+  );
+  assert.deepEqual(
+    readFindings({
+      envelope: invalidRule ?? { model: undefined, answers: undefined },
+      asked: new Set(['fail-fast']),
+      cutoff: 0.8,
+      gate: 0.6,
+    }),
+    [],
+  );
+});
+
+test('a payload that is not a JSON object yields no envelope', () => {
+  assert.equal(parseEnvelope('[]'), undefined);
+  assert.equal(parseEnvelope('"text"'), undefined);
+  assert.equal(parseEnvelope('null'), undefined);
+  assert.equal(parseEnvelope('12'), undefined);
+  assert.equal(parseEnvelope('not json'), undefined);
 });

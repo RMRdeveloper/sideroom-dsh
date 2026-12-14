@@ -1,11 +1,13 @@
 import {
   formatAdvisoryNotes,
+  requestFitsBudget,
+  type JevChangedFileEvidence,
+  type JevFileState,
   type JevNote,
   type JevQuestionnaireOption,
   type JevQuestionnaireQuestion,
   type JevQuestionnaireState,
   type JevRequestBody,
-  type JevTodoCheck,
   type JevTodoState,
 } from '@/jev/model.js';
 import {
@@ -189,21 +191,59 @@ export function completedItems(
     .map((todo) => todo.content);
 }
 
+const MAX_EVIDENCE_FILES = 4;
+
+export interface WorkflowEvidence {
+  files: Map<string, JevChangedFileEvidence>;
+  partial: boolean;
+}
+
+export function createWorkflowEvidence(): WorkflowEvidence {
+  return {
+    files: new Map(),
+    partial: false,
+  };
+}
+
+export function resetWorkflowEvidence(evidence: WorkflowEvidence): void {
+  evidence.files.clear();
+  evidence.partial = false;
+}
+
+export function recordFileEvidence(
+  evidence: WorkflowEvidence,
+  file: JevFileState,
+): void {
+  evidence.files.delete(file.file.path);
+  evidence.files.set(file.file.path, { file: file.file, change: file.change });
+  if (evidence.files.size > MAX_EVIDENCE_FILES) {
+    const oldest = evidence.files.keys().next().value;
+    if (oldest !== undefined) {
+      evidence.files.delete(oldest);
+    }
+    evidence.partial = true;
+  }
+}
+
 export interface TodoBodyInput {
   items: readonly string[];
-  check: JevTodoCheck;
+  evidence: WorkflowEvidence;
   model: string;
 }
 
 export function buildTodoRequestBody({
   items,
-  check,
+  evidence,
   model,
-}: TodoBodyInput): JevRequestBody {
+}: TodoBodyInput): JevRequestBody | undefined {
+  if (items.length === 0 || evidence.files.size === 0) {
+    return undefined;
+  }
+  const files: JevChangedFileEvidence[] = [];
   const state: JevTodoState = {
-    kind: 'todo',
+    kind: 'completion',
     items: [...items],
-    check: { command: check.command, status: check.status },
+    evidence: { files, partial: evidence.partial },
   };
   const requestQuestions: Record<string, JevNoulQuestion> = {
     [GATE_RULE_ID]: JEV_TODO_GATE_QUESTION.question,
@@ -211,7 +251,19 @@ export function buildTodoRequestBody({
   for (const rule of JEV_TODO_RULES) {
     requestQuestions[rule.id] = rule.question;
   }
-  return { model, state, questions: requestQuestions };
+  const request: JevRequestBody = {
+    model,
+    state,
+    questions: requestQuestions,
+  };
+  for (const entry of evidence.files.values()) {
+    files.push(entry);
+    if (!requestFitsBudget(request)) {
+      files.pop();
+      state.evidence.partial = true;
+    }
+  }
+  return files.length > 0 && requestFitsBudget(request) ? request : undefined;
 }
 
 export function formatTodoNotes(notes: readonly JevNote[]): string {
@@ -219,6 +271,6 @@ export function formatTodoNotes(notes: readonly JevNote[]): string {
     title: 'task review',
     notes,
     footer:
-      'Jev is a classifier over the completion claims, not a reviewer. Verify each point against the visible check evidence; a failed or missing check is not proof of unfinished work, and change the list only if the evidence confirms it.',
+      'Jev is a classifier over the completion claims, not a reviewer. Verify each point against the visible code changes; missing evidence is not proof of unfinished work, and change the list only if the evidence confirms it.',
   });
 }

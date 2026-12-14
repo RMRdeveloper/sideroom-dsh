@@ -6,7 +6,6 @@ import {
   STR_REPLACE_EDITOR_TOOL,
   WRITE_TOOL,
   isMutationTool,
-  isShellTool,
 } from '@/dsh/tool-names.js';
 
 test('mutation tools are recognised', () => {
@@ -24,11 +23,4 @@ test('non-mutation tools are rejected', () => {
   for (const tool of ['read', 'grep', 'bash', 'pwsh', '']) {
     assert.equal(isMutationTool(tool), false);
   }
-});
-
-test('shell tools are recognised', () => {
-  assert.equal(isShellTool('bash'), true);
-  assert.equal(isShellTool('pwsh'), true);
-  assert.equal(isShellTool('write'), false);
-  assert.equal(isShellTool('Bash'), false);
 });

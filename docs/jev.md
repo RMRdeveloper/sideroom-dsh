@@ -20,6 +20,8 @@ jev:
   scanForConsumers: false
   reviewPlans: true
   reviewWorkflows: true
+  reviewQuestions: false
+  concurrency: 2
   calibrate: false
 ```
 
@@ -36,7 +38,9 @@ jev:
 | `maxRelatedFiles` | Related files attached as evidence, and files read from a plan. |
 | `scanForConsumers` | Opt in to a bounded workspace scan that finds files importing the changed module. |
 | `reviewPlans` | Review the markdown passed to `exit_plan_mode`. |
-| `reviewWorkflows` | Review `ask_user_question` batches and completed `todo_write` items. |
+| `reviewWorkflows` | Review completed `todo_write` items against changed code evidence. |
+| `reviewQuestions` | Opt in to reviewing `ask_user_question` wording (off by default). |
+| `concurrency` | Maximum concurrent Jev code reviews (1–4, default 2). |
 | `calibrate` | Mute rules whose measured acceptance is too low (see Calibration). |
 
 The key is read from `keyEnv` and, when the variable is empty, from the profile's
@@ -45,12 +49,14 @@ credential store under the same name. The key never enters the session.
 ## What is sent
 
 - **Code changes** — the changed file's complete body, the added lines, and up to
-  `maxRelatedFiles` related source files (imports, sibling tests, and consumers only when
-  the scan is enabled). All reads go through `ctx.fs`, so the file policy applies.
+  `maxRelatedFiles` related source files (direct imports across TS/JS, Python, Rust, PHP, Java and Go,
+  nearby tests or tested sources, and consumers only when the scan is enabled). All reads go through
+  `ctx.fs`, so the file policy applies. Notes are dropped automatically if any file they were built from
+  changes later in the turn.
 - **Plans** — the plan markdown plus files it mentions.
-- **Questionnaires** — question ids, wording, options and recommendations.
-- **Completed tasks** — only the items that moved to `completed` in that call, plus the
-  observed check state (`passed`, `failed`, `unknown`).
+- **Questionnaires** (opt-in via `reviewQuestions`) — question ids, wording, options and recommendations.
+- **Completed tasks** — only the items that moved to `completed` in that call, plus up to four changed
+  files from the current turn as code evidence.
 
 Never sent: user answers, conversation history, command output, logs, configuration,
 git history, environment values.
@@ -64,13 +70,13 @@ deduplicated per turn and delivered once:
 
 | Surface | Delivered in |
 | --- | --- |
-| Code changes | The end-of-turn review message, with the checks status |
+| Code changes | The end-of-turn review message |
 | Plan | The `exit_plan_mode` result |
-| Questionnaire | The `ask_user_question` result |
+| Questionnaire | The `ask_user_question` result (when `reviewQuestions: true`) |
 | Completed tasks | The `todo_write` result |
 
-Task notes are requested only when a newly completed item meets an observed failed
-check; a missing or unknown check never counts as evidence of unfinished work.
+Task notes are requested only when a newly completed item has changed code evidence in the current turn;
+missing evidence never counts as proof of unfinished work.
 
 ## Client controls
 

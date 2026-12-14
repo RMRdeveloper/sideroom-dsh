@@ -7,6 +7,13 @@ import {
 } from '@/jev/model.js';
 import { RULE_IDS, type RuleId, type RulePolicy } from '@/rules/types.js';
 
+export const GUIDELINES_SESSION_TTL = 0;
+export const DEFAULT_NON_TRIVIAL_SOURCE_LINES = 15;
+export const DEFAULT_UNREVIEWED_DIFF_LINES = 80;
+export const DEFAULT_UNREVIEWED_DIFF_FILES = 3;
+export const DEFAULT_JEV_CONCURRENCY = 2;
+export const MAX_JEV_CONCURRENCY = 4;
+
 export interface GuidelinesSettings {
   enabled: boolean;
   gateUnrecognized: boolean;
@@ -23,16 +30,16 @@ export interface ReviewSettings {
   enabled: boolean;
   maxPasses: number;
   skipWhenVerified: boolean;
+  nonTrivialSourceLines: number;
+  unreviewedDiffLines: number;
+  unreviewedDiffFiles: number;
   subagents: SubagentReviewMode;
 }
 
 export interface PromptSettings {
   contract: boolean;
   explain: boolean;
-}
-
-export interface ChecksSettings {
-  enabled: boolean;
+  persona: boolean;
 }
 
 export interface SkillsSettings {
@@ -57,6 +64,8 @@ export interface JevSettings {
   scanForConsumers: boolean;
   reviewPlans: boolean;
   reviewWorkflows: boolean;
+  reviewQuestions: boolean;
+  concurrency: number;
   calibrate: boolean;
 }
 
@@ -65,7 +74,6 @@ export interface SideroomConfig {
   rules: RulesSettings;
   review: ReviewSettings;
   prompt: PromptSettings;
-  checks: ChecksSettings;
   skills: SkillsSettings;
   jev: JevSettings;
 }
@@ -80,7 +88,6 @@ const SECTION_KEYS = [
   'rules',
   'review',
   'prompt',
-  'checks',
   'skills',
   'jev',
 ] as const;
@@ -95,10 +102,17 @@ const SUBAGENT_REVIEW_MODES: readonly SubagentReviewMode[] = [
 
 const KNOWN_KEYS: Record<SectionKey, readonly string[]> = {
   guidelines: ['enabled', 'gateUnrecognized', 'ttlTurns'],
-  rules: ['enabled', 'blocking', 'notes', 'degradeAfter', 'resetAfter'],
-  review: ['enabled', 'maxPasses', 'skipWhenVerified', 'subagents'],
-  prompt: ['contract', 'explain'],
-  checks: ['enabled'],
+  rules: ['enabled', 'blocking', 'notes', 'hints', 'degradeAfter', 'resetAfter'],
+  review: [
+    'enabled',
+    'maxPasses',
+    'skipWhenVerified',
+    'nonTrivialSourceLines',
+    'unreviewedDiffLines',
+    'unreviewedDiffFiles',
+    'subagents',
+  ],
+  prompt: ['contract', 'explain', 'persona'],
   skills: ['enabled', 'packaged', 'monorepo', 'maxDepth', 'include', 'exclude'],
   jev: [
     'enabled',
@@ -113,6 +127,8 @@ const KNOWN_KEYS: Record<SectionKey, readonly string[]> = {
     'scanForConsumers',
     'reviewPlans',
     'reviewWorkflows',
+    'reviewQuestions',
+    'concurrency',
     'calibrate',
   ],
 };
@@ -121,33 +137,35 @@ export const DEFAULTS: SideroomConfig = {
   guidelines: {
     enabled: true,
     gateUnrecognized: false,
-    ttlTurns: 1,
+    ttlTurns: GUIDELINES_SESSION_TTL,
   },
   rules: {
     enabled: true,
     blocking: ['braced-conditionals', 'explicit-any', 'swallowed-errors'],
     notes: [
-      'clear-names',
       'stale-comments',
       'commented-code',
       'debug-artifacts',
       'suppressed-type-errors',
+      'focused-tests',
     ],
+    hints: ['clear-names'],
     degradeAfter: 3,
     resetAfter: 5,
   },
   review: {
     enabled: true,
     maxPasses: 2,
-    skipWhenVerified: false,
+    skipWhenVerified: true,
+    nonTrivialSourceLines: DEFAULT_NON_TRIVIAL_SOURCE_LINES,
+    unreviewedDiffLines: DEFAULT_UNREVIEWED_DIFF_LINES,
+    unreviewedDiffFiles: DEFAULT_UNREVIEWED_DIFF_FILES,
     subagents: 'once',
   },
   prompt: {
     contract: true,
     explain: true,
-  },
-  checks: {
-    enabled: true,
+    persona: true,
   },
   skills: {
     enabled: true,
@@ -170,9 +188,18 @@ export const DEFAULTS: SideroomConfig = {
     scanForConsumers: false,
     reviewPlans: true,
     reviewWorkflows: true,
+    reviewQuestions: false,
+    concurrency: DEFAULT_JEV_CONCURRENCY,
     calibrate: false,
   },
 };
+
+interface NumericBounds {
+  minimum?: number;
+  maximum?: number;
+  integer: boolean;
+  described: string;
+}
 
 interface SectionReader {
   flag(key: string, fallback: boolean): boolean;
@@ -181,6 +208,10 @@ interface SectionReader {
   url(key: string, fallback: string): string;
   ratio(key: string, fallback: number): number;
   positive(key: string, fallback: number): number;
+  between(
+    key: string,
+    bounds: { minimum: number; maximum: number; fallback: number },
+  ): number;
   choice<T extends string>(
     key: string,
     options: { allowed: readonly T[]; fallback: T },
@@ -188,6 +219,69 @@ interface SectionReader {
   ruleIds(key: string, fallback: RuleId[]): RuleId[];
   names(key: string, fallback: string[]): string[];
   unknown(known: readonly string[]): string[];
+}
+
+const COUNT_BOUNDS: NumericBounds = {
+  minimum: 0,
+  integer: true,
+  described: 'a non-negative integer',
+};
+
+const POSITIVE_BOUNDS: NumericBounds = {
+  minimum: 1,
+  integer: true,
+  described: 'a positive integer',
+};
+
+const RATIO_BOUNDS: NumericBounds = {
+  minimum: 0,
+  maximum: 1,
+  integer: false,
+  described: 'a number between 0 and 1',
+};
+
+function integerRangeBounds(
+  minimum: number,
+  maximum: number,
+): NumericBounds {
+  return {
+    minimum,
+    maximum,
+    integer: true,
+    described: `an integer between ${String(minimum)} and ${String(maximum)}`,
+  };
+}
+
+interface BoundedNumberInput {
+  section: Record<string, unknown>;
+  path: string;
+  name: string;
+  bounds: NumericBounds;
+  fallback: number;
+}
+
+function boundedNumber({
+  section,
+  path,
+  name,
+  bounds,
+  fallback,
+}: BoundedNumberInput): number {
+  const candidate = section[name];
+  if (candidate === undefined) {
+    return fallback;
+  }
+  const outOfBounds
+    = typeof candidate !== 'number'
+      || (bounds.integer && !Number.isInteger(candidate))
+      || (bounds.minimum !== undefined && candidate < bounds.minimum)
+      || (bounds.maximum !== undefined && candidate > bounds.maximum);
+  if (outOfBounds || !Number.isFinite(candidate)) {
+    throw new Error(
+      `sideroom-dsh: ${path}.${name} must be ${bounds.described}`,
+    );
+  }
+  return candidate;
 }
 
 function sourceObjectOf(config: unknown): Record<string, unknown> {
@@ -233,20 +327,13 @@ function readerFor(
     },
 
     count(name: string, fallback: number): number {
-      const candidate = section[name];
-      if (candidate === undefined) {
-        return fallback;
-      }
-      if (
-        typeof candidate !== 'number'
-        || !Number.isInteger(candidate)
-        || candidate < 0
-      ) {
-        throw new Error(
-          `sideroom-dsh: ${path}.${name} must be a non-negative integer`,
-        );
-      }
-      return candidate;
+      return boundedNumber({
+        section,
+        path,
+        name,
+        bounds: COUNT_BOUNDS,
+        fallback,
+      });
     },
 
     text(name: string, fallback: string): string {
@@ -290,38 +377,40 @@ function readerFor(
     },
 
     ratio(name: string, fallback: number): number {
-      const candidate = section[name];
-      if (candidate === undefined) {
-        return fallback;
-      }
-      if (
-        typeof candidate !== 'number'
-        || !Number.isFinite(candidate)
-        || candidate < 0
-        || candidate > 1
-      ) {
-        throw new Error(
-          `sideroom-dsh: ${path}.${name} must be a number between 0 and 1`,
-        );
-      }
-      return candidate;
+      return boundedNumber({
+        section,
+        path,
+        name,
+        bounds: RATIO_BOUNDS,
+        fallback,
+      });
     },
 
     positive(name: string, fallback: number): number {
-      const candidate = section[name];
-      if (candidate === undefined) {
-        return fallback;
-      }
-      if (
-        typeof candidate !== 'number'
-        || !Number.isInteger(candidate)
-        || candidate < 1
-      ) {
-        throw new Error(
-          `sideroom-dsh: ${path}.${name} must be a positive integer`,
-        );
-      }
-      return candidate;
+      return boundedNumber({
+        section,
+        path,
+        name,
+        bounds: POSITIVE_BOUNDS,
+        fallback,
+      });
+    },
+
+    between(
+      name: string,
+      { minimum, maximum, fallback }: {
+        minimum: number;
+        maximum: number;
+        fallback: number;
+      },
+    ): number {
+      return boundedNumber({
+        section,
+        path,
+        name,
+        bounds: integerRangeBounds(minimum, maximum),
+        fallback,
+      });
     },
 
     choice<T extends string>(
@@ -408,7 +497,6 @@ export function normalizeConfig(config: unknown): NormalizedConfig {
     rules: readerFor(source, 'rules'),
     review: readerFor(source, 'review'),
     prompt: readerFor(source, 'prompt'),
-    checks: readerFor(source, 'checks'),
     skills: readerFor(source, 'skills'),
     jev: readerFor(source, 'jev'),
   };
@@ -417,7 +505,7 @@ export function normalizeConfig(config: unknown): NormalizedConfig {
     warnings.push(...readers[key].unknown(KNOWN_KEYS[key]));
   }
 
-  const { guidelines, rules, review, prompt, checks, skills, jev } = readers;
+  const { guidelines, rules, review, prompt, skills, jev } = readers;
 
   const settings: SideroomConfig = {
     guidelines: {
@@ -426,12 +514,13 @@ export function normalizeConfig(config: unknown): NormalizedConfig {
         'gateUnrecognized',
         DEFAULTS.guidelines.gateUnrecognized,
       ),
-      ttlTurns: guidelines.positive('ttlTurns', DEFAULTS.guidelines.ttlTurns),
+      ttlTurns: guidelines.count('ttlTurns', DEFAULTS.guidelines.ttlTurns),
     },
     rules: {
       enabled: rules.flag('enabled', DEFAULTS.rules.enabled),
       blocking: rules.ruleIds('blocking', DEFAULTS.rules.blocking),
       notes: rules.ruleIds('notes', DEFAULTS.rules.notes),
+      hints: rules.ruleIds('hints', DEFAULTS.rules.hints),
       degradeAfter: rules.count('degradeAfter', DEFAULTS.rules.degradeAfter),
       resetAfter: rules.count('resetAfter', DEFAULTS.rules.resetAfter),
     },
@@ -442,6 +531,18 @@ export function normalizeConfig(config: unknown): NormalizedConfig {
         'skipWhenVerified',
         DEFAULTS.review.skipWhenVerified,
       ),
+      nonTrivialSourceLines: review.count(
+        'nonTrivialSourceLines',
+        DEFAULTS.review.nonTrivialSourceLines,
+      ),
+      unreviewedDiffLines: review.count(
+        'unreviewedDiffLines',
+        DEFAULTS.review.unreviewedDiffLines,
+      ),
+      unreviewedDiffFiles: review.count(
+        'unreviewedDiffFiles',
+        DEFAULTS.review.unreviewedDiffFiles,
+      ),
       subagents: review.choice('subagents', {
         allowed: SUBAGENT_REVIEW_MODES,
         fallback: DEFAULTS.review.subagents,
@@ -450,9 +551,7 @@ export function normalizeConfig(config: unknown): NormalizedConfig {
     prompt: {
       contract: prompt.flag('contract', DEFAULTS.prompt.contract),
       explain: prompt.flag('explain', DEFAULTS.prompt.explain),
-    },
-    checks: {
-      enabled: checks.flag('enabled', DEFAULTS.checks.enabled),
+      persona: prompt.flag('persona', DEFAULTS.prompt.persona),
     },
     skills: {
       enabled: skills.flag('enabled', DEFAULTS.skills.enabled),
@@ -484,6 +583,15 @@ export function normalizeConfig(config: unknown): NormalizedConfig {
         'reviewWorkflows',
         DEFAULTS.jev.reviewWorkflows,
       ),
+      reviewQuestions: jev.flag(
+        'reviewQuestions',
+        DEFAULTS.jev.reviewQuestions,
+      ),
+      concurrency: jev.between('concurrency', {
+        minimum: 1,
+        maximum: MAX_JEV_CONCURRENCY,
+        fallback: DEFAULTS.jev.concurrency,
+      }),
       calibrate: jev.flag('calibrate', DEFAULTS.jev.calibrate),
     },
   };
@@ -492,6 +600,19 @@ export function normalizeConfig(config: unknown): NormalizedConfig {
     if (settings.rules.notes.includes(rule)) {
       warnings.push(
         `rule "${rule}" is configured as both blocking and a note; blocking wins`,
+      );
+    }
+    if (settings.rules.hints.includes(rule)) {
+      warnings.push(
+        `rule "${rule}" is configured as both blocking and a hint; blocking wins`,
+      );
+    }
+  }
+
+  for (const rule of settings.rules.notes) {
+    if (settings.rules.hints.includes(rule)) {
+      warnings.push(
+        `rule "${rule}" is configured as both a note and a hint; note wins`,
       );
     }
   }

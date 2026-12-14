@@ -13,12 +13,6 @@ const MUTATION_TOOLS: ReadonlySet<string> = new Set([
   STR_REPLACE_EDITOR_TOOL,
 ]);
 
-const SHELL_TOOLS: ReadonlySet<string> = new Set(['pwsh', 'bash']);
-
 export function isMutationTool(toolName: string): boolean {
   return MUTATION_TOOLS.has(toolName);
-}
-
-export function isShellTool(toolName: string): boolean {
-  return SHELL_TOOLS.has(toolName);
 }

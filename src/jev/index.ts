@@ -18,6 +18,10 @@ import {
 import {
   buildQuestionnaireRequestBody,
   buildTodoRequestBody,
+  createWorkflowEvidence,
+  recordFileEvidence,
+  resetWorkflowEvidence,
+  type WorkflowEvidence,
 } from '@/jev/workflow.js';
 import type { JevKey } from '@/jev/key.js';
 import {
@@ -26,11 +30,11 @@ import {
   formatFindingNote,
   isReviewablePath,
   requestFitsBudget,
+  type JevFileState,
   type JevNote,
   type JevQuestionnaireQuestion,
   type JevRelatedFile,
   type JevRequestBody,
-  type JevTodoCheck,
 } from '@/jev/model.js';
 import {
   createJevMetrics,
@@ -40,11 +44,14 @@ import { JevReviewQueue } from '@/jev/queue.js';
 import {
   beginTurn as beginJevTurn,
   clearNotesForPath,
+  clearReviewed,
   clearSession,
   createJevState,
   forgetAgent as forgetJevAgent,
+  hasReviewedPath,
   JEV_STATUS,
   markNoted,
+  markReviewed,
   registerFailure,
   registerSuccess,
   rememberNote,
@@ -109,7 +116,6 @@ export interface QuestionnaireReviewInput {
 export interface TodoReviewInput {
   agentId: string;
   items: readonly string[];
-  check: JevTodoCheck;
   signal?: AbortSignal;
 }
 
@@ -123,6 +129,7 @@ export interface Jev {
   ): Promise<JevNote[]>;
   reviewTodos(input: TodoReviewInput): Promise<JevNote[]>;
   drain(timeoutMs: number, signal?: AbortSignal): Promise<void>;
+  hasReviewed(agentId: string, files: readonly string[]): boolean;
   notesFor(agentId: string): JevNote[];
   recordDelivered(agentId: string, notes: readonly JevNote[]): void;
   forgetAgent(agentId: string): void;
@@ -139,16 +146,30 @@ export function createJev({
   transport,
 }: JevOptions): Jev {
   const state = createJevState();
-  const queue = new JevReviewQueue();
+  const queue = new JevReviewQueue(() => settings.concurrency);
   const metrics = createJevMetrics();
   const pending = new Map<string, PendingMutation>();
   const turnAdded = new Map<string, Map<string, string[]>>();
+  const evidenceByAgent = new Map<string, WorkflowEvidence>();
+
+  function agentEvidence(agentId: string): WorkflowEvidence {
+    let evidence = evidenceByAgent.get(agentId);
+    if (evidence === undefined) {
+      evidence = createWorkflowEvidence();
+      evidenceByAgent.set(agentId, evidence);
+    }
+    return evidence;
+  }
 
   function beginTurn(agentId: string, turn: number): void {
     const previousTurn = state.turns.get(agentId);
     beginJevTurn(state, agentId, turn);
     if (previousTurn !== turn) {
       turnAdded.delete(agentId);
+      const existingEvidence = evidenceByAgent.get(agentId);
+      if (existingEvidence !== undefined) {
+        resetWorkflowEvidence(existingEvidence);
+      }
     }
     metrics.settle(turn, agentId);
   }
@@ -215,7 +236,12 @@ export function createJev({
         turn: state.turns.get(completion.agentId) ?? UNKNOWN_TURN,
         agentId: completion.agentId,
       });
+      clearReviewed(state, observation.agentId, change.path);
+      clearNotesForPath(state, observation.agentId, change.path);
+      const jobKey = `${observation.agentId}\u0000${change.path}`;
+      queue.invalidate(jobKey);
       if (!isEligibleChange(change)) {
+        agentEvidence(observation.agentId).partial = true;
         continue;
       }
       const mergedAdded = mergeTurnAdded({
@@ -223,9 +249,7 @@ export function createJev({
         path: change.path,
         added: change.added,
       });
-      clearNotesForPath(state, observation.agentId, change.path);
-      const jobKey = `${observation.agentId}\u0000${change.path}`;
-      queue.enqueue({
+      await queue.enqueue({
         key: jobKey,
         dependencies: [jobKey],
         run: (signal) =>
@@ -233,6 +257,7 @@ export function createJev({
             signal,
             apiKey: apiKey.key,
             agentId: observation.agentId,
+            jobKey,
             cwd: completion.cwd,
             toolName: observation.toolName,
             path: change.path,
@@ -284,6 +309,7 @@ export function createJev({
     signal,
     apiKey,
     agentId,
+    jobKey,
     cwd,
     toolName,
     path,
@@ -292,6 +318,7 @@ export function createJev({
     signal: AbortSignal;
     apiKey: string;
     agentId: string;
+    jobKey: string;
     cwd: string;
     toolName: string;
     path: string;
@@ -302,13 +329,14 @@ export function createJev({
     }
     const body = await readBody({ path, cwd, signal });
     if (body === undefined || signal.aborted) {
+      agentEvidence(agentId).partial = true;
       return;
     }
     const evidence = await evidenceFor({ cwd, path, body, signal });
     if (signal.aborted) {
       return;
     }
-    const request = fitCodeRequest({
+    const fitted = fitCodeRequest({
       path,
       body,
       kind: toolName,
@@ -317,10 +345,27 @@ export function createJev({
       partial: evidence.partial,
       model: settings.model,
     });
-    if (request === undefined) {
+    if (fitted === undefined) {
+      agentEvidence(agentId).partial = true;
       return;
     }
-    await runReview({ signal, apiKey, agentId, path, request });
+    recordFileEvidence(agentEvidence(agentId), fitted.fileState);
+    const dependencies = [
+      path,
+      ...fitted.fileState.context.files.map((entry) => entry.path),
+    ];
+    queue.addDependencies(
+      jobKey,
+      dependencies.map((depPath) => `${agentId}\u0000${depPath}`),
+    );
+    await runReview({
+      signal,
+      apiKey,
+      agentId,
+      path,
+      request: fitted.request,
+      dependencies,
+    });
   }
 
   async function runReview({
@@ -329,12 +374,14 @@ export function createJev({
     agentId,
     path,
     request,
+    dependencies,
   }: {
     signal: AbortSignal;
     apiKey: string;
     agentId: string;
     path: string;
     request: ReturnType<typeof buildRequestBody>;
+    dependencies: readonly string[];
   }): Promise<void> {
     if (!shouldCall(state) || signal.aborted) {
       return;
@@ -354,11 +401,17 @@ export function createJev({
     if (!recordAttempt(attempt)) {
       return;
     }
+    markReviewed(state, agentId, path);
     for (const finding of attempt.findings ?? []) {
       rememberNote(
         state,
         agentId,
-        formatFindingNote({ path, finding, model: attempt.model }),
+        formatFindingNote({
+          path,
+          finding,
+          model: attempt.model,
+          dependencies,
+        }),
       );
     }
   }
@@ -439,7 +492,7 @@ export function createJev({
     questions,
     signal,
   }: QuestionnaireReviewInput): Promise<JevNote[]> {
-    if (!settings.enabled || !settings.reviewWorkflows || isAborted(signal)) {
+    if (!settings.enabled || !settings.reviewQuestions || isAborted(signal)) {
       return [];
     }
     const request = buildQuestionnaireRequestBody({
@@ -457,13 +510,20 @@ export function createJev({
   async function reviewTodos({
     agentId,
     items,
-    check,
     signal,
   }: TodoReviewInput): Promise<JevNote[]> {
     if (!settings.enabled || !settings.reviewWorkflows || isAborted(signal)) {
       return [];
     }
-    const request = buildTodoRequestBody({ items, check, model: settings.model });
+    const evidence = evidenceByAgent.get(agentId);
+    if (evidence === undefined || evidence.files.size === 0) {
+      return [];
+    }
+    const request = buildTodoRequestBody({
+      items,
+      evidence,
+      model: settings.model,
+    });
     return classifySurface({
       agentId,
       path: JEV_SURFACE.todos,
@@ -528,6 +588,16 @@ export function createJev({
     }
   }
 
+  function hasReviewed(agentId: string, files: readonly string[]): boolean {
+    const reviewable = files.filter(
+      (file) => file !== '' && isReviewablePath(file) && !isSensitivePath(file),
+    );
+    if (reviewable.length === 0) {
+      return false;
+    }
+    return reviewable.every((file) => hasReviewedPath(state, agentId, file));
+  }
+
   function notesFor(agentId: string): JevNote[] {
     const notes = takeNotes(state, agentId);
     if (!settings.calibrate) {
@@ -554,6 +624,7 @@ export function createJev({
     forgetJevAgent(state, agentId);
     metrics.forgetAgent(agentId);
     turnAdded.delete(agentId);
+    evidenceByAgent.delete(agentId);
     for (const [callId, observation] of pending) {
       if (observation.agentId === agentId) {
         pending.delete(callId);
@@ -569,6 +640,7 @@ export function createJev({
     queue.cancel();
     pending.clear();
     turnAdded.clear();
+    evidenceByAgent.clear();
     clearSession(state);
   }
 
@@ -598,6 +670,7 @@ export function createJev({
     reviewQuestionnaire,
     reviewTodos,
     drain,
+    hasReviewed,
     notesFor,
     recordDelivered,
     forgetAgent,
@@ -613,6 +686,11 @@ function isAborted(signal: AbortSignal | undefined): boolean {
 
 function fingerprintOf(key: string): string {
   return createHash('sha256').update(key).digest('hex');
+}
+
+interface FittedCodeRequest {
+  fileState: JevFileState;
+  request: JevRequestBody;
 }
 
 function fitCodeRequest({
@@ -631,22 +709,20 @@ function fitCodeRequest({
   relatedFiles: readonly JevRelatedFile[];
   partial: boolean;
   model: string;
-}): JevRequestBody | undefined {
+}): FittedCodeRequest | undefined {
   for (let count = relatedFiles.length; count >= 0; count -= 1) {
     const trimmed = count < relatedFiles.length;
-    const request = buildRequestBody(
-      buildFileState({
-        path,
-        body,
-        kind,
-        addedLines,
-        relatedFiles: relatedFiles.slice(0, count),
-        partial: partial || trimmed,
-      }),
-      model,
-    );
+    const fileState = buildFileState({
+      path,
+      body,
+      kind,
+      addedLines,
+      relatedFiles: relatedFiles.slice(0, count),
+      partial: partial || trimmed,
+    });
+    const request = buildRequestBody(fileState, model);
     if (requestFitsBudget(request)) {
-      return request;
+      return { fileState, request };
     }
   }
   return undefined;

@@ -1,35 +1,130 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { notesMessage, reviewMessage, reviewText } from '@/review.js';
+import {
+  collectReviewSignals,
+  notesMessage,
+  reviewMessage,
+  reviewText,
+  shouldFireCodeReview,
+} from '@/review.js';
 
-const BASE = `Sideroom review — before calling this done:
+const DEFAULT_SIGNAL_SETTINGS = {
+  nonTrivialSourceLines: 15,
+  unreviewedDiffLines: 80,
+  unreviewedDiffFiles: 3,
+};
 
-1. Re-read every file you changed in this run against the guidelines you loaded. Structural rules
-   3, 4, 7, 8, 9, 10 and 20 and architectural rules 11-18 need judgment, not a linter.
-2. Run the project formatter, linter, type checks, and tests that apply to the files you touched.
-3. Report the exact commands and their outcome. If a check fails, fix it before you finish.`;
+test('reviewText formats base prompt, files, open notes, degraded rules, signal hints, and Jev notes', () => {
+  const base = reviewText();
+  assert.match(base, /Sideroom review — before calling this done:/);
+  assert.match(base, /Decomposition by intent/);
+  assert.equal(reviewText({ jevNotes: '' }), base);
 
-test('the review names the detected command when it is known', () => {
-  assert.equal(
-    reviewText({ command: 'pnpm check', green: false }),
-    `${BASE}
-
-Detected check command: \`pnpm check\`.`,
+  const full = reviewText({
+    files: ['src/b.ts', 'src/a.ts', 'src/a.ts'],
+    degradedRules: ['explicit-any'],
+    openNotes: [
+      { target: 'src/b.ts', rules: ['debug-artifacts', 'debug-artifacts'] },
+      { target: 'src/a.ts', rules: ['commented-code'] },
+    ],
+    signals: {
+      hasActionableRuleIssues: true,
+      hasJevNotes: true,
+      missingTestsForNonTrivialSource: true,
+      largeDiffWithoutJev: true,
+    },
+    jevNotes: 'Sideroom Jev review',
+  });
+  assert.match(full, /Changed files this turn: `src\/a\.ts`, `src\/b\.ts`\./);
+  assert.match(
+    full,
+    /Unresolved mechanical notes this turn \(verify or fix\):\n- `src\/a\.ts`: Comments\n- `src\/b\.ts`: Debug artifacts/,
   );
+  assert.match(
+    full,
+    /Rules degraded by circuit breaker this turn \(re-check manually\): Explicit any\./,
+  );
+  assert.match(full, /non-trivial amount of source code and changed no test file/);
+  assert.match(full, /several source files or many lines without a semantic review/);
+  assert.ok(full.endsWith('\n\nSideroom Jev review'));
 });
 
-test('the review reuses a green result instead of asking again', () => {
-  assert.equal(
-    reviewText({ command: 'pnpm check', green: true }),
-    `${BASE}
+test('collectReviewSignals evaluates actionable rules, Jev notes, missing tests, and wide unreviewed diffs', () => {
+  const clean = collectReviewSignals({
+    sourceFiles: ['src/a.ts'],
+    mutatedTest: false,
+    addedSourceLines: 5,
+    hasTests: true,
+    openNotes: [],
+    degradedRules: [],
+    hasJevNotes: false,
+    semanticReviewed: false,
+    settings: DEFAULT_SIGNAL_SETTINGS,
+  });
+  assert.deepEqual(clean, {
+    hasActionableRuleIssues: false,
+    hasJevNotes: false,
+    missingTestsForNonTrivialSource: false,
+    largeDiffWithoutJev: false,
+  });
+  assert.equal(shouldFireCodeReview(clean, { skipWhenVerified: true }), false);
+  assert.equal(shouldFireCodeReview(clean, { skipWhenVerified: false }), true);
 
-Checks already green this run: \`pnpm check\`. Reuse that result instead of running it again; rerun only what this edit could have affected.`,
-  );
-});
+  const missingTests = collectReviewSignals({
+    sourceFiles: ['src/a.ts'],
+    mutatedTest: false,
+    addedSourceLines: 15,
+    hasTests: true,
+    openNotes: [],
+    degradedRules: [],
+    hasJevNotes: false,
+    semanticReviewed: true,
+    settings: DEFAULT_SIGNAL_SETTINGS,
+  });
+  assert.equal(missingTests.missingTestsForNonTrivialSource, true);
+  assert.equal(missingTests.largeDiffWithoutJev, false);
+  assert.equal(shouldFireCodeReview(missingTests, { skipWhenVerified: true }), true);
 
-test('the review omits the command when detection found none', () => {
-  assert.equal(reviewText({ command: null, green: false }), BASE);
-  assert.equal(reviewText({ command: null, green: true }), BASE);
+  const withoutTestSetup = collectReviewSignals({
+    sourceFiles: ['src/a.ts'],
+    mutatedTest: false,
+    addedSourceLines: 20,
+    hasTests: false,
+    openNotes: [],
+    degradedRules: [],
+    hasJevNotes: false,
+    semanticReviewed: true,
+    settings: DEFAULT_SIGNAL_SETTINGS,
+  });
+  assert.equal(withoutTestSetup.missingTestsForNonTrivialSource, false);
+
+  const wideUnreviewed = collectReviewSignals({
+    sourceFiles: ['src/a.ts', 'src/b.ts', 'src/c.ts'],
+    mutatedTest: true,
+    addedSourceLines: 10,
+    hasTests: true,
+    openNotes: [],
+    degradedRules: [],
+    hasJevNotes: false,
+    semanticReviewed: false,
+    settings: DEFAULT_SIGNAL_SETTINGS,
+  });
+  assert.equal(wideUnreviewed.largeDiffWithoutJev, true);
+  assert.equal(shouldFireCodeReview(wideUnreviewed, { skipWhenVerified: true }), true);
+
+  const wideReviewedByJev = collectReviewSignals({
+    sourceFiles: ['src/a.ts', 'src/b.ts', 'src/c.ts'],
+    mutatedTest: true,
+    addedSourceLines: 100,
+    hasTests: true,
+    openNotes: [],
+    degradedRules: [],
+    hasJevNotes: false,
+    semanticReviewed: true,
+    settings: DEFAULT_SIGNAL_SETTINGS,
+  });
+  assert.equal(wideReviewedByJev.largeDiffWithoutJev, false);
+  assert.equal(shouldFireCodeReview(wideReviewedByJev, { skipWhenVerified: true }), false);
 });
 
 test('the review message is a steering user message with its own source', () => {
@@ -42,78 +137,6 @@ test('the review message is a steering user message with its own source', () => 
   assert.notEqual(message.id, '');
   assert.equal(Object.isFrozen(message), true);
   assert.equal(Object.isFrozen(message.content), true);
-});
-
-test('the review carries the Jev notes after the check line', () => {
-  assert.equal(
-    reviewText({ command: 'pnpm check', green: false }, 'Sideroom Jev review'),
-    `${BASE}
-
-Detected check command: \`pnpm check\`.
-
-Sideroom Jev review`,
-  );
-});
-
-test('the review omits an empty Jev block', () => {
-  assert.equal(reviewText({ command: null, green: false }, ''), BASE);
-  assert.equal(reviewText({ command: null, green: false }), BASE);
-});
-
-test('the review lists changed files, degraded rules, and multi-directory checks', () => {
-  const text = reviewText(
-    { command: 'pnpm test', green: false },
-    undefined,
-    {
-      files: ['src/b.ts', 'src/a.ts', 'src/a.ts'],
-      degradedRules: ['explicit-any'],
-      checks: [
-        { cwd: '/packages/api', command: 'pnpm test', green: true },
-        { cwd: '/packages/web', command: 'pnpm check', green: false },
-        { cwd: '/packages/docs', command: null, green: false },
-      ],
-    },
-  );
-  assert.match(text, /Changed files this turn: `src\/a\.ts`, `src\/b\.ts`\./);
-  assert.match(
-    text,
-    /Rules degraded by circuit breaker this turn \(re-check manually\): Explicit any\./,
-  );
-  assert.match(text, /Project checks by directory:/);
-  assert.match(text, /- `\/packages\/api`: `pnpm test` \(green\)/);
-  assert.match(text, /- `\/packages\/web`: `pnpm check` \(not yet green\)/);
-  assert.doesNotMatch(text, /\/packages\/docs/);
-});
-
-test('the review reports failed checks and unresolved mechanical notes explicitly', () => {
-  const singleFailed = reviewText(
-    { command: 'pnpm check', green: false, status: 'failed' },
-    undefined,
-    {
-      openNotes: [
-        { target: 'src/b.ts', rules: ['debug-artifacts', 'debug-artifacts'] },
-        { target: 'src/a.ts', rules: ['commented-code'] },
-      ],
-    },
-  );
-  assert.match(
-    singleFailed,
-    /Last check failed: `pnpm check`\. Fix the failure and rerun it before finishing\./,
-  );
-  assert.match(singleFailed, /Unresolved mechanical notes this turn/);
-  assert.match(singleFailed, /- `src\/a\.ts`: Comments\n- `src\/b\.ts`: Debug artifacts/);
-
-  const multiFailed = reviewText(
-    { command: 'pnpm check', green: false, status: 'failed' },
-    undefined,
-    {
-      checks: [
-        { cwd: '/api', command: 'pnpm test', green: true, status: 'passed' },
-        { cwd: '/web', command: 'pnpm check', green: false, status: 'failed' },
-      ],
-    },
-  );
-  assert.match(multiFailed, /- `\/web`: `pnpm check` \(failed\)/);
 });
 
 test('notesMessage creates a frozen notice UserMessage with bounded summary', () => {

@@ -344,9 +344,9 @@ export const JEV_TODO_GATE_QUESTION: JevRule = {
   question: {
     type: NOUL_TYPE,
     instructions:
-      'Would a senior reviewer reject a completion claim in `items` because the observed check state in `check` contradicts it? Judge only what is visible.',
+      'Would a senior reviewer reject a completion claim in `items` because the visible code changes in `evidence.files` contradict it? Judge only what is visible.',
     criteria: {
-      true: 'A completed item claims work that the failed check contradicts',
+      true: 'A completed item claims work contradicted by visible code changes',
       false: 'No contradiction is visible, or the evidence is insufficient',
     },
   },
@@ -354,26 +354,15 @@ export const JEV_TODO_GATE_QUESTION: JevRule = {
 
 export const JEV_TODO_RULES: readonly JevRule[] = [
   {
-    id: 'todo-contradicts-check',
+    id: 'board-completion',
     question: {
       type: NOUL_TYPE,
       instructions:
-        'Does a completed item in `items` claim behavior that the observed check state in `check` contradicts?',
+        'Do the newly completed tasks make a concrete claim contradicted by the supplied code changes? Missing evidence and partial files do not prove unfinished work. Do not require every task to involve code or tests. Flag only an explicit mismatch visible in the supplied code changes.',
       criteria: {
-        true: 'The check is observed as failed and an item claims that work is complete',
-        false: 'No completion claim conflicts with the visible check state',
-      },
-    },
-  },
-  {
-    id: 'todo-unsupported-claim',
-    question: {
-      type: NOUL_TYPE,
-      instructions:
-        'Does a completed item claim a verification or behavior that the visible item text does not support, such as claiming tests passed when the item does not mention running them?',
-      criteria: {
-        true: 'The item asserts evidence that its own text does not describe',
-        false: 'The item text is consistent with what it claims',
+        true: 'A completed task claims behavior demonstrably contradicted by visible evidence',
+        false:
+          'No concrete contradiction is visible, or the supplied evidence is insufficient',
       },
     },
   },

@@ -39,6 +39,8 @@ function settings(overrides: Partial<JevSettings> = {}): JevSettings {
     scanForConsumers: false,
     reviewPlans: true,
     reviewWorkflows: true,
+    reviewQuestions: true,
+    concurrency: 2,
     calibrate: false,
     ...overrides,
   };
@@ -154,6 +156,7 @@ test('a successful mutation becomes a note', async () => {
       ruleId: 'single-responsibility',
       probability: 0.9,
       model: 'jev-1.14.0',
+      dependencies: [APP],
     },
   ]);
   const request = probe.requests[0];
@@ -604,7 +607,13 @@ test('an envelope without a model still records the note', async () => {
   await completeCall(jev);
   await jev.drain(50);
   assert.deepEqual(jev.notesFor(AGENT), [
-    { path: APP, ruleId: 'fail-fast', probability: 0.9, model: undefined },
+    {
+      path: APP,
+      ruleId: 'fail-fast',
+      probability: 0.9,
+      model: undefined,
+      dependencies: [APP],
+    },
   ]);
 });
 
@@ -626,7 +635,7 @@ test('a transient failure shows an unavailable status', async () => {
 test('a halted guard skips the queued review', async () => {
   let calls = 0;
   const jev = createJev({
-    settings: settings(),
+    settings: settings({ concurrency: 1 }),
     resolveKey: () => Promise.resolve({ key: 'secret', origin: 'environment' }),
     readText: () => Promise.resolve('const a = 1;\n'),
     related: () => Promise.resolve({ files: [], partial: false }),
@@ -643,6 +652,62 @@ test('a halted guard skips the queued review', async () => {
   await completeCall(jev);
   await jev.drain(100);
   assert.equal(calls, 1);
+});
+
+test('editing a related dependency drops buffered notes built from it and updates hasReviewed', async () => {
+  let callIndex = 0;
+  const jev = createJev({
+    settings: settings(),
+    resolveKey: () => Promise.resolve({ key: 'secret', origin: 'environment' }),
+    readText: ({ path }) =>
+      Promise.resolve(
+        path === 'src/app.ts'
+          ? 'import { helper } from \'./dep\';\nexport const out = helper();\n'
+          : 'export function helper(): number { return 1; }\n',
+      ),
+    related: ({ path }) =>
+      Promise.resolve(
+        path === 'src/app.ts'
+          ? {
+              files: [
+                {
+                  path: 'src/dep.ts',
+                  body: 'export function helper(): number { return 1; }\n',
+                  relation: 'imported',
+                },
+              ],
+              partial: false,
+            }
+          : { files: [], partial: false },
+      ),
+    transport: () => {
+      callIndex += 1;
+      if (callIndex === 1) {
+        return Promise.resolve({
+          status: 200,
+          text: envelope({
+            'would-reject': { noul: 0.95 },
+            'fail-fast': { noul: 0.9 },
+          }),
+        });
+      }
+      return Promise.resolve({
+        status: 200,
+        text: envelope({ 'would-reject': { noul: 0.2 } }),
+      });
+    },
+  });
+  jev.beginTurn(AGENT, 1);
+  assert.equal(jev.hasReviewed(AGENT, ['src/app.ts']), false);
+  observeMutation(jev, [{ path: 'src/app.ts', added: ['export const out = helper();'] }], 'c1');
+  await completeCall(jev, 'c1');
+  await jev.drain(100);
+  assert.equal(jev.hasReviewed(AGENT, ['src/app.ts']), true);
+
+  observeMutation(jev, [{ path: 'src/dep.ts', added: ['export function helper(): number { return 2; }'] }], 'c2');
+  await completeCall(jev, 'c2');
+  await jev.drain(100);
+  assert.deepEqual(jev.notesFor(AGENT), []);
 });
 
 test('an observation without changes sends nothing', async () => {
@@ -908,10 +973,10 @@ test('a questionnaire becomes an advisory note', async () => {
   assert.equal(probe.requests.length, 1);
 });
 
-test('a disabled workflow review sends nothing', async () => {
+test('a disabled questionnaire review sends nothing', async () => {
   const probe = transportReturning(QUESTIONNAIRE_ANSWER);
   const jev = createJev(
-    optionsWith({ probe, settingsOverrides: { reviewWorkflows: false } }),
+    optionsWith({ probe, settingsOverrides: { reviewQuestions: false } }),
   );
   jev.beginTurn(AGENT, 1);
   assert.deepEqual(
@@ -940,32 +1005,56 @@ test('a questionnaire note is deduplicated in the turn', async () => {
   assert.deepEqual(second, []);
 });
 
-test('a failed check with a completion claim becomes a note', async () => {
-  const probe = transportReturning(
-    JSON.stringify({
-      model: 'jev-1.14.0',
-      answers: {
-        'would-reject': { noul: 0.95 },
-        'todo-contradicts-check': { noul: 0.9 },
-      },
-    }),
-  );
-  const jev = createJev(optionsWith({ probe }));
+test('a completion claim contradicted by changed code evidence becomes a note', async () => {
+  let callIndex = 0;
+  const requests: JevRequestBody[] = [];
+  const jev = createJev({
+    settings: settings(),
+    resolveKey: () => Promise.resolve({ key: 'secret', origin: 'environment' }),
+    readText: () => Promise.resolve('export const ready = false;\n'),
+    related: () => Promise.resolve({ files: [], partial: false }),
+    transport: (request) => {
+      callIndex += 1;
+      requests.push(JSON.parse(request.body) as JevRequestBody);
+      if (callIndex === 1) {
+        return Promise.resolve({
+          status: 200,
+          text: envelope({ 'would-reject': { noul: 0.2 } }),
+        });
+      }
+      return Promise.resolve({
+        status: 200,
+        text: JSON.stringify({
+          model: 'jev-1.14.0',
+          answers: {
+            'would-reject': { noul: 0.95 },
+            'board-completion': { noul: 0.9 },
+          },
+        }),
+      });
+    },
+  });
   jev.beginTurn(AGENT, 1);
+  assert.deepEqual(
+    await jev.reviewTodos({ agentId: AGENT, items: ['Ship it'] }),
+    [],
+  );
+  observeMutation(jev, [{ path: APP, added: ['export const ready = false;'] }]);
+  await completeCall(jev);
+  await jev.drain(50);
   const notes = await jev.reviewTodos({
     agentId: AGENT,
     items: ['Ship it'],
-    check: { command: 'npm run check', status: 'failed' },
   });
   assert.deepEqual(notes, [
     {
       path: 'todos',
-      ruleId: 'todo-contradicts-check',
+      ruleId: 'board-completion',
       probability: 0.9,
       model: 'jev-1.14.0',
     },
   ]);
-  assert.equal(probe.requests.length, 1);
+  assert.equal(requests.length, 2);
   assert.deepEqual(jev.notesFor(AGENT), []);
 });
 

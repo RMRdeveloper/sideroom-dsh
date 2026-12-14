@@ -94,7 +94,7 @@ const CASES: readonly Case[] = [
   {
     label: 'vague name',
     language: 'javascript',
-    lines: ['const data = getRows();'],
+    lines: ['const tmp = getRows();'],
     rule: 'clear-names',
   },
   {
@@ -480,9 +480,9 @@ const CASES: readonly Case[] = [
     rule: null,
   },
   {
-    label: 'let data declaration',
+    label: 'let obj declaration',
     language: 'javascript',
-    lines: ['let data = rows;'],
+    lines: ['let obj = rows;'],
     rule: 'clear-names',
   },
   {
@@ -492,16 +492,52 @@ const CASES: readonly Case[] = [
     rule: 'clear-names',
   },
   {
-    label: 'exported const result',
+    label: 'exported const val',
     language: 'typescript',
-    lines: ['export const result = load();'],
+    lines: ['export const val = load();'],
     rule: 'clear-names',
   },
   {
-    label: 'function parameter data',
+    label: 'function parameter tmp without a space before the parenthesis',
     language: 'typescript',
-    lines: ['function read(data: string) {', '  return data', '}'],
+    lines: ['function read(tmp: string) {', '  return tmp', '}'],
     rule: 'clear-names',
+  },
+  {
+    label: 'function parameter tmp with a default',
+    language: 'typescript',
+    lines: ['function read(tmp = 1) {', '  return tmp', '}'],
+    rule: 'clear-names',
+  },
+  {
+    label: 'async arrow with a vague parameter is not a declaration',
+    language: 'typescript',
+    lines: ['const read = async (tmp: string) => tmp;'],
+    rule: null,
+  },
+  {
+    label: 'info declaration',
+    language: 'typescript',
+    lines: ['const info = load();'],
+    rule: 'clear-names',
+  },
+  {
+    label: 'x declaration',
+    language: 'typescript',
+    lines: ['let x = 1;'],
+    rule: 'clear-names',
+  },
+  {
+    label: 'arr declaration',
+    language: 'typescript',
+    lines: ['var arr = [];'],
+    rule: 'clear-names',
+  },
+  {
+    label: 'data and result are allowed',
+    language: 'typescript',
+    lines: ['const data = load();', 'export const result = parse(data);'],
+    rule: null,
   },
   {
     label: 'function parameter with a default is fine',
@@ -805,7 +841,7 @@ test('rust assigned ok conversion is not flagged as a swallowed error', () => {
 test('python vague parameter names and addedIndices filtering work accurately', () => {
   const python = collectFindings({
     language: 'python',
-    lines: ['def process(data):', '    return data'],
+    lines: ['def process(tmp):', '    return tmp'],
   });
   assert.deepEqual(
     python.map((finding) => finding.rule),
@@ -814,7 +850,7 @@ test('python vague parameter names and addedIndices filtering work accurately', 
 
   const scoped = collectFindings({
     language: 'typescript',
-    lines: ['const data = 1;', 'export const count = 2;'],
+    lines: ['const tmp = 1;', 'export const count = 2;'],
     addedIndices: [1],
   });
   assert.deepEqual(scoped, []);
@@ -1023,6 +1059,43 @@ test('all note detectors and explicit-any respect addedIndices and python string
     collectFindings({
       language: 'python',
       lines: ['label = "# TODO: not a comment"'],
+    }),
+    [],
+  );
+});
+
+test('detectFocusedTests flags .only and focused calls only in test files', () => {
+  for (const line of [
+    'it.only(\'runs\', () => {});',
+    'test.only(\'runs\', () => {});',
+    'describe.only(\'suite\', () => {});',
+    'fit(\'runs\', () => {});',
+    'fdescribe(\'suite\', () => {});',
+  ]) {
+    assert.deepEqual(
+      collectFindings({
+        language: 'typescript',
+        lines: [line],
+        testFile: true,
+      }).map((finding) => finding.rule),
+      ['focused-tests'],
+      line,
+    );
+    assert.deepEqual(
+      collectFindings({
+        language: 'typescript',
+        lines: [line],
+        testFile: false,
+      }),
+      [],
+      line,
+    );
+  }
+  assert.deepEqual(
+    collectFindings({
+      language: 'typescript',
+      lines: ['const label = "it.only(\'not code\')";'],
+      testFile: true,
     }),
     [],
   );

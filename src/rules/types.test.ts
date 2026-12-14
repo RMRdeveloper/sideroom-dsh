@@ -4,7 +4,7 @@ import { RULES, RULE_IDS } from '@/rules/types.js';
 
 test('the rule catalog exposes every rule id', () => {
   assert.deepEqual(RULE_IDS, Object.keys(RULES));
-  assert.equal(RULE_IDS.length, 8);
+  assert.equal(RULE_IDS.length, 9);
 });
 
 test('every rule has a name, a fix and a valid number', () => {
@@ -24,6 +24,7 @@ test('the canonical rule numbers are the expected ones', () => {
   assert.equal(RULES['commented-code'].number, 19);
   assert.equal(RULES['debug-artifacts'].number, 19);
   assert.equal(RULES['suppressed-type-errors'].number, 19);
+  assert.equal(RULES['focused-tests'].number, 19);
   assert.equal(RULES['explicit-any'].number, null);
 });
 
@@ -36,4 +37,5 @@ test('the rule metadata names are stable', () => {
   assert.equal(RULES['commented-code'].name, 'Comments');
   assert.equal(RULES['debug-artifacts'].name, 'Debug artifacts');
   assert.equal(RULES['suppressed-type-errors'].name, 'Suppressed type errors');
+  assert.equal(RULES['focused-tests'].name, 'Focused tests');
 });

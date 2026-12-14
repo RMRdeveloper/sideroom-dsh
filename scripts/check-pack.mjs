@@ -290,7 +290,6 @@ async function verifyExtractedEntry(tarball, workDirectory) {
     'sideroom-grill',
     'sideroom-guidelines',
     'sideroom-improve-architecture',
-    'sideroom-persona',
     'sideroom-review',
     'sideroom-test-design',
     'sideroom-user-stories',

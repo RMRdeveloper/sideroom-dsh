@@ -16,7 +16,13 @@ const style = stylistic.configs.customize({
 });
 
 export default defineConfig(
-  globalIgnores(['lib/**', 'node_modules/**', 'coverage/**', 'client.js']),
+  globalIgnores([
+    'lib/**',
+    'node_modules/**',
+    'coverage/**',
+    '.stryker-tmp/**',
+    'client.js',
+  ]),
   {
     files: ['**/*.ts', '**/*.tsx'],
     extends: [js.configs.recommended, tseslint.configs.recommendedTypeChecked],

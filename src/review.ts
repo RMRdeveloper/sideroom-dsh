@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { UserMessage } from '@deepseek-ai/dsh-llm';
-import type { CheckOutcomeStatus } from '@/checks/status.js';
+import type { ReviewSettings } from '@/config.js';
 import { RULES, type RuleId } from '@/rules/types.js';
 
 declare module '@deepseek-ai/dsh-llm' {
@@ -18,43 +18,121 @@ declare module '@deepseek-ai/dsh-llm' {
 
 const CONTEXT_SUMMARY_MAX_CHARS = 120;
 
-export interface ReviewCheck {
-  command: string | null;
-  green: boolean;
-  status?: CheckOutcomeStatus;
-}
-
-export interface DirectoryReviewCheck extends ReviewCheck {
-  cwd: string;
-}
-
 export interface OpenFileNotes {
   target: string;
   rules: readonly RuleId[];
 }
 
+export interface ReviewSignals {
+  hasActionableRuleIssues: boolean;
+  hasJevNotes: boolean;
+  missingTestsForNonTrivialSource: boolean;
+  largeDiffWithoutJev: boolean;
+}
+
+export interface CollectReviewSignalsInput {
+  sourceFiles: readonly string[];
+  mutatedTest: boolean;
+  addedSourceLines: number;
+  hasTests: boolean;
+  openNotes: readonly OpenFileNotes[];
+  degradedRules: readonly RuleId[];
+  hasJevNotes: boolean;
+  semanticReviewed: boolean;
+  settings: Pick<
+    ReviewSettings,
+    'nonTrivialSourceLines' | 'unreviewedDiffLines' | 'unreviewedDiffFiles'
+  >;
+}
 export interface ReviewDetails {
-  checks?: readonly DirectoryReviewCheck[];
   files?: readonly string[];
   degradedRules?: readonly RuleId[];
   openNotes?: readonly OpenFileNotes[];
+  signals?: ReviewSignals;
+  jevNotes?: string;
 }
 
-export function reviewText(
-  { command, green, status }: ReviewCheck,
-  jevNotes?: string,
-  details?: ReviewDetails,
-): string {
+export interface NeedsTestSetupInput {
+  sourceFiles: readonly string[];
+  mutatedTest: boolean;
+  addedSourceLines: number;
+  settings: Pick<ReviewSettings, 'nonTrivialSourceLines'>;
+}
+
+export function needsTestSetup({
+  sourceFiles,
+  mutatedTest,
+  addedSourceLines,
+  settings,
+}: NeedsTestSetupInput): boolean {
+  return (
+    settings.nonTrivialSourceLines > 0
+    && sourceFiles.length > 0
+    && !mutatedTest
+    && addedSourceLines >= settings.nonTrivialSourceLines
+  );
+}
+
+export function collectReviewSignals({
+  sourceFiles,
+  mutatedTest,
+  addedSourceLines,
+  hasTests,
+  openNotes,
+  degradedRules,
+  hasJevNotes,
+  semanticReviewed,
+  settings,
+}: CollectReviewSignalsInput): ReviewSignals {
+  const hasActionableRuleIssues
+    = degradedRules.length > 0 || openNotes.length > 0;
+  const missingTestsForNonTrivialSource
+    = hasTests
+      && needsTestSetup({
+        sourceFiles,
+        mutatedTest,
+        addedSourceLines,
+        settings,
+      });
+  const exceedsFileLimit
+    = settings.unreviewedDiffFiles > 0
+      && sourceFiles.length >= settings.unreviewedDiffFiles;
+  const exceedsLineLimit
+    = settings.unreviewedDiffLines > 0
+      && addedSourceLines >= settings.unreviewedDiffLines;
+  const largeDiffWithoutJev
+    = !hasJevNotes && !semanticReviewed && (exceedsFileLimit || exceedsLineLimit);
+
+  return {
+    hasActionableRuleIssues,
+    hasJevNotes,
+    missingTestsForNonTrivialSource,
+    largeDiffWithoutJev,
+  };
+}
+
+export function shouldFireCodeReview(
+  signals: ReviewSignals,
+  settings: Pick<ReviewSettings, 'skipWhenVerified'>,
+): boolean {
+  if (!settings.skipWhenVerified) {
+    return true;
+  }
+  return (
+    signals.hasActionableRuleIssues
+    || signals.hasJevNotes
+    || signals.missingTestsForNonTrivialSource
+    || signals.largeDiffWithoutJev
+  );
+}
+
+export function reviewText(details: ReviewDetails = {}): string {
   const review = `Sideroom review — before calling this done:
 
-1. Re-read every file you changed in this run against the guidelines you loaded. Structural rules
-   3, 4, 7, 8, 9, 10 and 20 and architectural rules 11-18 need judgment, not a linter.
-2. Run the project formatter, linter, type checks, and tests that apply to the files you touched.
-3. Report the exact commands and their outcome. If a check fails, fix it before you finish.`;
-  const checksSection = details?.checks !== undefined && details.checks.length > 1
-    ? multiCheckLines(details.checks)
-    : checkLine({ command, green, status });
-  return `${review}${filesBlock(details?.files)}${openNotesBlock(details?.openNotes)}${degradedBlock(details?.degradedRules)}${checksSection}${notesBlock(jevNotes)}`;
+1. Re-read every file you changed in this run against the guidelines you loaded. Fix only demonstrated violations caused by those changes, keep every requested requirement and existing behavior, and do not refactor unrelated code.
+2. Apply rule 20 (Decomposition by intent): names and contracts separate orchestration from coherent implementation details, even with one caller.
+3. Reuse checks that already passed after the latest file change, and run only the missing, failed, or out-of-date formatter, linter, type checks, and tests. Report the exact commands and their outcome.`;
+  return `${review}${filesBlock(details.files)}${openNotesBlock(details.openNotes)}${degradedBlock(details.degradedRules)}${missingTestsBlock(details.signals)}${largeDiffBlock(details.signals)}${notesBlock(details.jevNotes)}`;
 }
 
 function filesBlock(files: readonly string[] | undefined): string {
@@ -86,42 +164,18 @@ function degradedBlock(rules: readonly RuleId[] | undefined): string {
   return `\n\nRules degraded by circuit breaker this turn (re-check manually): ${labels.join(', ')}.`;
 }
 
-function checkLine({ command, green, status }: ReviewCheck): string {
-  if (green && command !== null) {
-    return `
-
-Checks already green this run: \`${command}\`. Reuse that result instead of running it again; rerun only what this edit could have affected.`;
-  }
-  if (status === 'failed' && command !== null) {
-    return `
-
-Last check failed: \`${command}\`. Fix the failure and rerun it before finishing.`;
-  }
-  if (command !== null) {
-    return `
-
-Detected check command: \`${command}\`.`;
-  }
-  return '';
-}
-
-function multiCheckLines(checks: readonly DirectoryReviewCheck[]): string {
-  const lines: string[] = [];
-  for (const entry of checks) {
-    if (entry.command === null) {
-      continue;
-    }
-    const status = entry.green
-      ? 'green'
-      : entry.status === 'failed'
-        ? 'failed'
-        : 'not yet green';
-    lines.push(`- \`${entry.cwd}\`: \`${entry.command}\` (${status})`);
-  }
-  if (lines.length === 0) {
+function missingTestsBlock(signals: ReviewSignals | undefined): string {
+  if (signals?.missingTestsForNonTrivialSource !== true) {
     return '';
   }
-  return `\n\nProject checks by directory:\n${lines.join('\n')}`;
+  return '\n\nThis run added a non-trivial amount of source code and changed no test file. Check whether the existing tests cover the new behavior, and add or update a test where they do not.';
+}
+
+function largeDiffBlock(signals: ReviewSignals | undefined): string {
+  if (signals?.largeDiffWithoutJev !== true) {
+    return '';
+  }
+  return '\n\nThis run changed several source files or many lines without a semantic review. Focus on contracts, error handling and decomposition by intent (rule 20), and do not restructure code that this run did not change.';
 }
 
 function notesBlock(jevNotes: string | undefined): string {

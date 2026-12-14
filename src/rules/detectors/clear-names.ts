@@ -7,11 +7,9 @@ import {
 } from '@/rules/detectors/lines.js';
 
 const VAGUE_NAMES: ReadonlySet<string> = new Set([
-  'data',
   'info',
   'temp',
   'tmp',
-  'result',
   'obj',
   'val',
   'x',

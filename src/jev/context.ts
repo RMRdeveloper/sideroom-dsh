@@ -1,17 +1,15 @@
 import { posix } from 'node:path';
-import { isTestPath, type JevRelatedFile } from '@/jev/model.js';
+import { parseTsconfigAliases, type PathAlias } from '@/jev/aliases.js';
 import {
-  CODE_COMMENT_PATTERN,
-  IMPORT_PATTERNS,
-  PROBE_EXTENSIONS,
-  PROBE_INDEXES,
-  PYTHON_IMPORT_PATTERN,
-  SENSITIVE_NAME,
-  SKIP_DIRECTORIES,
-  SPECIFIER_IMPORT_PATTERNS,
-} from '@/jev/patterns.js';
+  collectModuleImports,
+  importProbePaths,
+  importsTarget,
+} from '@/jev/imports.js';
+import { type JevRelatedFile } from '@/jev/model.js';
+import { SENSITIVE_NAME, SKIP_DIRECTORIES } from '@/jev/patterns.js';
 import { GENERAL_LANGUAGE, languageOfPath } from '@/languages.js';
 import { reportError } from '@/report.js';
+import { isTestPath } from '@/source-path.js';
 
 const DEFAULT_MAX_CANDIDATE_BYTES = 32_000;
 const DEFAULT_MAX_SCAN_FILES = 1_024;
@@ -21,7 +19,8 @@ const TYPESCRIPT_LANGUAGES: ReadonlySet<string> = new Set([
   'typescript',
   'javascript',
 ]);
-const PYTHON_LANGUAGE = 'python';
+const TEST_DIRECTORIES = ['__tests__', 'tests', 'test'] as const;
+const TEST_DIRECTORY_SET: ReadonlySet<string> = new Set(TEST_DIRECTORIES);
 
 export interface FsTargetLike {
   targetKey: string;
@@ -30,6 +29,7 @@ export interface FsTargetLike {
 export interface FsInfoLike {
   type: string;
   size?: number;
+  mtimeMs?: number;
 }
 
 export interface FsEntryLike {
@@ -72,13 +72,6 @@ export interface RelatedSourceInput {
   signal?: AbortSignal;
 }
 
-export interface PathAlias {
-  prefix: string;
-  suffix: string;
-  wildcard: boolean;
-  targets: string[];
-}
-
 export interface RelatedSourceResult {
   files: JevRelatedFile[];
   partial: boolean;
@@ -86,6 +79,12 @@ export interface RelatedSourceResult {
 
 export interface RelatedSource {
   collect(input: RelatedSourceInput): Promise<RelatedSourceResult>;
+}
+
+interface CachedAliases {
+  size: number | undefined;
+  mtimeMs: number | undefined;
+  aliases: readonly PathAlias[];
 }
 
 export function isSensitivePath(path: string): boolean {
@@ -104,113 +103,6 @@ function isAborted(signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true;
 }
 
-function stripJsonComments(text: string): string {
-  let output = '';
-  let inString = false;
-  let inLineComment = false;
-  let inBlockComment = false;
-  for (let index = 0; index < text.length; index += 1) {
-    const character = text[index];
-    const next = text[index + 1];
-    if (inLineComment) {
-      if (character === '\n') {
-        inLineComment = false;
-        output += character;
-      }
-      continue;
-    }
-    if (inBlockComment) {
-      if (character === '*' && next === '/') {
-        inBlockComment = false;
-        index += 1;
-      }
-      continue;
-    }
-    if (inString) {
-      output += character;
-      if (character === '\\' && next !== undefined) {
-        output += next;
-        index += 1;
-      } else if (character === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (character === '"') {
-      inString = true;
-      output += character;
-      continue;
-    }
-    if (character === '/' && next === '/') {
-      inLineComment = true;
-      index += 1;
-      continue;
-    }
-    if (character === '/' && next === '*') {
-      inBlockComment = true;
-      index += 1;
-      continue;
-    }
-    output += character;
-  }
-  return output.replace(/,\s*([}\]])/gu, '$1');
-}
-
-export function parseTsconfigAliases(raw: string): PathAlias[] {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(stripJsonComments(raw));
-  } catch (error) {
-    throw new Error('sideroom-dsh: invalid tsconfig.json', { cause: error });
-  }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return [];
-  }
-  const compilerOptions = (parsed as { compilerOptions?: unknown }).compilerOptions;
-  if (
-    typeof compilerOptions !== 'object'
-    || compilerOptions === null
-    || Array.isArray(compilerOptions)
-  ) {
-    return [];
-  }
-  const baseUrlRaw = (compilerOptions as { baseUrl?: unknown }).baseUrl;
-  const baseUrl
-    = typeof baseUrlRaw === 'string' && baseUrlRaw.trim() !== ''
-      ? baseUrlRaw.trim()
-      : '.';
-  const pathsRaw = (compilerOptions as { paths?: unknown }).paths;
-  if (typeof pathsRaw !== 'object' || pathsRaw === null || Array.isArray(pathsRaw)) {
-    return [];
-  }
-  const aliases: PathAlias[] = [];
-  for (const [pattern, targetList] of Object.entries(
-    pathsRaw as Record<string, unknown>,
-  )) {
-    if (!Array.isArray(targetList)) {
-      continue;
-    }
-    const targets = targetList
-      .filter((entry): entry is string => typeof entry === 'string' && entry.trim() !== '')
-      .map((entry) => posix.normalize(posix.join(baseUrl, entry.trim())));
-    if (targets.length === 0) {
-      continue;
-    }
-    const starIndex = pattern.indexOf('*');
-    if (starIndex === -1) {
-      aliases.push({ prefix: pattern, suffix: '', wildcard: false, targets });
-    } else if (pattern.indexOf('*', starIndex + 1) === -1) {
-      aliases.push({
-        prefix: pattern.slice(0, starIndex),
-        suffix: pattern.slice(starIndex + 1),
-        wildcard: true,
-        targets,
-      });
-    }
-  }
-  return aliases;
-}
-
 export function createRelatedSource({
   fs,
   settings,
@@ -218,36 +110,51 @@ export function createRelatedSource({
   maxScanFiles = DEFAULT_MAX_SCAN_FILES,
   maxScanDepth = DEFAULT_MAX_SCAN_DEPTH,
 }: RelatedSourceOptions): RelatedSource {
-  const aliasCache = new Map<string, readonly PathAlias[]>();
+  const aliasCache = new Map<string, CachedAliases>();
 
   async function aliasesFor(
     cwd: string,
     signal: AbortSignal | undefined,
   ): Promise<readonly PathAlias[]> {
-    const cached = aliasCache.get(cwd);
-    if (cached !== undefined) {
-      return cached;
-    }
     if (fs === undefined || isAborted(signal)) {
       return [];
     }
     try {
-      const outcome = await readCandidate({
-        cwd,
-        path: 'tsconfig.json',
-        fs,
-        maxBytes: maxCandidateBytes,
-        signal,
+      const target = await fs.resolve('tsconfig.json', { cwd });
+      const metadata = await fs.stat(target, signal);
+      if (metadata?.type !== 'file') {
+        aliasCache.delete(cwd);
+        return [];
+      }
+      if ((metadata.size ?? 0) > maxCandidateBytes) {
+        return [];
+      }
+      const cached = aliasCache.get(cwd);
+      if (
+        cached !== undefined
+        && cached.size === metadata.size
+        && cached.mtimeMs === metadata.mtimeMs
+      ) {
+        return cached.aliases;
+      }
+      const raw = await fs.readText(target, signal);
+      if (Buffer.byteLength(raw) > maxCandidateBytes) {
+        return [];
+      }
+      const parsed = parseTsconfigAliases(raw);
+      aliasCache.set(cwd, {
+        size: metadata.size,
+        mtimeMs: metadata.mtimeMs,
+        aliases: parsed,
       });
-      const parsed
-        = outcome.file === undefined
-          ? []
-          : parseTsconfigAliases(outcome.file.body);
-      aliasCache.set(cwd, parsed);
       return parsed;
     } catch (error) {
+      if (isAbsentError(error)) {
+        aliasCache.delete(cwd);
+        return [];
+      }
       reportError(error);
-      aliasCache.set(cwd, []);
+      aliasCache.set(cwd, { size: undefined, mtimeMs: undefined, aliases: [] });
       return [];
     }
   }
@@ -258,10 +165,7 @@ export function createRelatedSource({
     body,
     signal,
   }: RelatedSourceInput): Promise<RelatedSourceResult> {
-    if (fs === undefined) {
-      return { files: [], partial: true };
-    }
-    if (isAborted(signal)) {
+    if (fs === undefined || isAborted(signal)) {
       return { files: [], partial: true };
     }
     const aliases = TYPESCRIPT_LANGUAGES.has(languageOfPath(path))
@@ -280,19 +184,25 @@ export function createRelatedSource({
       signal,
     });
     const files = [...imported.files];
+    const seenPaths = new Set<string>([
+      path,
+      ...files.map((entry) => entry.path),
+    ]);
     let partial = imported.partial;
     if (files.length < settings.maxFiles && !isAborted(signal)) {
-      const testOutcome = await collectCompanionTest({
+      const nearby = await collectNearbyCompanion({
         cwd,
         path,
         fs,
         maxBytes: maxCandidateBytes,
+        seenPaths,
         signal,
       });
-      if (testOutcome.file !== undefined) {
-        files.push(testOutcome.file);
+      if (nearby.file !== undefined) {
+        files.push(nearby.file);
+        seenPaths.add(nearby.file.path);
       }
-      partial = partial || testOutcome.partial;
+      partial = partial || nearby.partial;
     }
     if (
       settings.scanForConsumers
@@ -310,7 +220,12 @@ export function createRelatedSource({
         aliases,
         signal,
       });
-      files.push(...consumers.files);
+      for (const consumer of consumers.files) {
+        if (!seenPaths.has(consumer.path)) {
+          files.push(consumer);
+          seenPaths.add(consumer.path);
+        }
+      }
       partial = partial || consumers.partial;
     }
     return { files: files.slice(0, settings.maxFiles), partial };
@@ -336,14 +251,20 @@ async function collectImports({
   aliases: readonly PathAlias[];
   signal?: AbortSignal;
 }): Promise<{ files: JevRelatedFile[]; partial: boolean }> {
-  const candidates = [...references({ path, body, aliases })];
+  const candidates = [...collectModuleImports({ path, body, aliases })];
   const files: JevRelatedFile[] = [];
+  const seen = new Set<string>([path]);
   let partial = candidates.length > MAX_RELATED_PROBES;
   for (const candidate of candidates) {
     if (signal?.aborted === true) {
       return { files, partial: true };
     }
-    if (isSensitivePath(candidate)) {
+    if (
+      candidate === ''
+      || candidate.startsWith('..')
+      || candidate.startsWith('/')
+      || isSensitivePath(candidate)
+    ) {
       continue;
     }
     if (files.length >= MAX_RELATED_PROBES) {
@@ -359,33 +280,42 @@ async function collectImports({
     if (resolved.oversized) {
       partial = true;
     }
-    if (resolved.file === undefined || resolved.file.path === path) {
+    if (resolved.file === undefined || seen.has(resolved.file.path)) {
       continue;
     }
+    seen.add(resolved.file.path);
     files.push({ ...resolved.file, relation: 'imported' });
   }
   return { files, partial };
 }
 
-async function collectCompanionTest({
+async function collectNearbyCompanion({
   cwd,
   path,
   fs,
   maxBytes,
+  seenPaths,
   signal,
 }: {
   cwd: string;
   path: string;
   fs: RelatedFileSystem;
   maxBytes: number;
+  seenPaths: ReadonlySet<string>;
   signal?: AbortSignal;
 }): Promise<{ file: JevRelatedFile | undefined; partial: boolean }> {
+  const candidates = isTestPath(path)
+    ? testedSourcePaths(path)
+    : companionTestPaths(path);
+  const relation: JevRelatedFile['relation'] = isTestPath(path)
+    ? 'imported'
+    : 'test';
   let partial = false;
-  for (const candidate of companionTestPaths(path)) {
+  for (const candidate of candidates) {
     if (signal?.aborted === true) {
       return { file: undefined, partial: true };
     }
-    if (isSensitivePath(candidate)) {
+    if (seenPaths.has(candidate) || isSensitivePath(candidate)) {
       continue;
     }
     const resolved = await readCandidate({
@@ -402,7 +332,7 @@ async function collectCompanionTest({
     if (resolved.file === undefined) {
       continue;
     }
-    return { file: { ...resolved.file, relation: 'test' }, partial };
+    return { file: { ...resolved.file, relation }, partial };
   }
   return { file: undefined, partial };
 }
@@ -428,7 +358,6 @@ async function collectConsumers({
   aliases: readonly PathAlias[];
   signal?: AbortSignal;
 }): Promise<{ files: JevRelatedFile[]; partial: boolean }> {
-  const requested = modulePath(path);
   const files: JevRelatedFile[] = [];
   let visited = 0;
   let partial = false;
@@ -492,7 +421,12 @@ async function collectConsumers({
         partial = true;
         continue;
       }
-      if (!references({ path: relative, body: consumerBody, aliases }).has(requested)) {
+      const imports = collectModuleImports({
+        path: relative,
+        body: consumerBody,
+        aliases,
+      });
+      if (!importsTarget(imports, path)) {
         continue;
       }
       files.push({ path: relative, body: consumerBody, relation: 'consumer' });
@@ -556,10 +490,7 @@ async function resolveModule({
   maxBytes: number;
   signal?: AbortSignal;
 }): Promise<CandidateOutcome> {
-  const probes = [
-    ...PROBE_EXTENSIONS.map((extension) => `${requested}${extension}`),
-    ...PROBE_INDEXES.map((index) => `${requested}/${index}`),
-  ];
+  const probes = importProbePaths(requested);
   let oversized = false;
   for (const probe of probes) {
     if (signal?.aborted === true) {
@@ -647,144 +578,68 @@ function isAbsentError(error: unknown): boolean {
   );
 }
 
-function resolveAliasedSpecifier(
-  specifier: string,
-  aliases: readonly PathAlias[],
-): string[] {
-  const resolved: string[] = [];
-  for (const alias of aliases) {
-    if (!alias.wildcard) {
-      if (specifier === alias.prefix) {
-        for (const target of alias.targets) {
-          resolved.push(modulePath(posix.normalize(target)));
-        }
-      }
-      continue;
-    }
-    if (
-      specifier.length >= alias.prefix.length + alias.suffix.length
-      && specifier.startsWith(alias.prefix)
-      && specifier.endsWith(alias.suffix)
-    ) {
-      const captured = specifier.slice(
-        alias.prefix.length,
-        specifier.length - alias.suffix.length,
-      );
-      for (const target of alias.targets) {
-        resolved.push(
-          modulePath(posix.normalize(target.replace('*', captured))),
-        );
-      }
-    }
-  }
-  return resolved;
-}
-
-interface ReferencesInput {
-  path: string;
-  body: string;
-  aliases?: readonly PathAlias[];
-}
-
-interface SpecifierScan {
-  path: string;
-  code: string;
-}
-
-function relativeSpecifiers({ path, code }: SpecifierScan): string[] {
-  const specifiers: string[] = [];
-  for (const pattern of IMPORT_PATTERNS) {
-    for (const match of code.matchAll(pattern)) {
-      const specifier = match[1];
-      if (specifier === undefined) {
-        continue;
-      }
-      specifiers.push(
-        modulePath(posix.normalize(posix.join(posix.dirname(path), specifier))),
-      );
-    }
-  }
-  return specifiers;
-}
-
-function aliasedSpecifiers({
-  code,
-  aliases,
-}: {
-  code: string;
-  aliases: readonly PathAlias[];
-}): string[] {
-  const specifiers: string[] = [];
-  for (const pattern of SPECIFIER_IMPORT_PATTERNS) {
-    for (const match of code.matchAll(pattern)) {
-      const specifier = match[1];
-      if (specifier === undefined) {
-        continue;
-      }
-      specifiers.push(...resolveAliasedSpecifier(specifier, aliases));
-    }
-  }
-  return specifiers;
-}
-
-function pythonModules({ path, code }: SpecifierScan): string[] {
-  const modules: string[] = [];
-  for (const match of code.matchAll(PYTHON_IMPORT_PATTERN)) {
-    const dots = match[1]?.length ?? 0;
-    const specifier = match[2]?.replaceAll('.', '/') ?? '';
-    const parent = posix.resolve(
-      '/',
-      posix.dirname(path),
-      ...Array.from({ length: Math.max(dots - 1, 0) }, () => '..'),
-    );
-    modules.push(modulePath(posix.join(parent.slice(1), specifier)));
-  }
-  return modules;
-}
-
-export function references({
-  path,
-  body,
-  aliases = [],
-}: ReferencesInput): Set<string> {
-  const language = languageOfPath(path);
-  const code = body.replace(CODE_COMMENT_PATTERN, '');
-  const names = new Set<string>();
-  if (TYPESCRIPT_LANGUAGES.has(language)) {
-    for (const specifier of relativeSpecifiers({ path, code })) {
-      names.add(specifier);
-    }
-    for (const specifier of aliasedSpecifiers({ code, aliases })) {
-      names.add(specifier);
-    }
-  }
-  if (language === PYTHON_LANGUAGE) {
-    for (const module of pythonModules({ path, code })) {
-      names.add(module);
-    }
-  }
-  return names;
-}
-
-export function modulePath(path: string): string {
-  const extension = posix.extname(path);
-  const withoutExtension
-    = extension === '' ? path : path.slice(0, -extension.length);
-  return withoutExtension.endsWith('/index')
-    ? withoutExtension.slice(0, -'/index'.length)
-    : withoutExtension;
-}
-
 export function companionTestPaths(path: string): string[] {
   const extension = posix.extname(path);
   if (extension === '') {
     return [];
   }
-  const base = path.slice(0, -extension.length);
-  return [
-    `${base}.test${extension}`,
-    `${base}.spec${extension}`,
-    `${base}_test${extension}`,
-    posix.join(posix.dirname(path), `test_${posix.basename(path)}`),
+  const directory = posix.dirname(path);
+  const stem = posix.basename(path, extension);
+  const fileNames = [
+    `${stem}.test${extension}`,
+    `${stem}.spec${extension}`,
+    `${stem}_test${extension}`,
+    `test_${stem}${extension}`,
+    ...(extension === '.java' ? [`${stem}Test${extension}`] : []),
   ];
+  const candidates: string[] = [];
+  for (const name of fileNames) {
+    candidates.push(posix.join(directory, name));
+  }
+  for (const testDir of TEST_DIRECTORIES) {
+    for (const name of fileNames) {
+      candidates.push(posix.join(directory, testDir, name));
+    }
+  }
+  return candidates;
+}
+
+export function testedSourcePaths(path: string): string[] {
+  const extension = posix.extname(path);
+  if (extension === '') {
+    return [];
+  }
+  const directory = posix.dirname(path);
+  const rawStem = posix.basename(path, extension);
+  const sourceStem = stripTestStem(rawStem, extension);
+  if (sourceStem === undefined) {
+    return [];
+  }
+  const sourceFile = `${sourceStem}${extension}`;
+  const candidates: string[] = [posix.join(directory, sourceFile)];
+  const dirName = posix.basename(directory);
+  if (TEST_DIRECTORY_SET.has(dirName)) {
+    const parent = posix.dirname(directory);
+    candidates.push(posix.join(parent, sourceFile));
+  }
+  return candidates;
+}
+
+function stripTestStem(stem: string, extension: string): string | undefined {
+  if (stem.endsWith('.test')) {
+    return stem.slice(0, -'.test'.length);
+  }
+  if (stem.endsWith('.spec')) {
+    return stem.slice(0, -'.spec'.length);
+  }
+  if (stem.endsWith('_test')) {
+    return stem.slice(0, -'_test'.length);
+  }
+  if (stem.startsWith('test_') && stem.length > 'test_'.length) {
+    return stem.slice('test_'.length);
+  }
+  if (extension === '.java' && stem.endsWith('Test') && stem.length > 'Test'.length) {
+    return stem.slice(0, -'Test'.length);
+  }
+  return undefined;
 }

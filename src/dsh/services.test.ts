@@ -19,6 +19,7 @@ import { promptSections } from '@/prompt.js';
 const [CONTRACT_SECTION, EXPLAIN_SECTION] = promptSections({
   contract: true,
   explain: true,
+  persona: true,
 });
 
 function fakeContext(overrides: Record<string, unknown> = {}): Context {

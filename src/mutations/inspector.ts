@@ -2,6 +2,7 @@ import type { ToolErrorInfo } from '@deepseek-ai/dsh-tools';
 import type { RulesSettings } from '@/config.js';
 import { isMutationTool } from '@/dsh/tool-names.js';
 import { GENERAL_LANGUAGE, languageOfPath } from '@/languages.js';
+import { isTestPath } from '@/source-path.js';
 import type { RunStore } from '@/state/store.js';
 import {
   gateDecision,
@@ -76,6 +77,7 @@ export function createMutationInspector({
         findings: collectFindings({
           lines: change.contextLines ?? change.added,
           language,
+          testFile: isTestPath(change.path),
           ...(change.addedIndices === undefined
             ? {}
             : { addedIndices: change.addedIndices }),
@@ -99,7 +101,12 @@ export function createMutationInspector({
     );
     const notedRules = new Set(
       evaluation.notes
-        .filter((finding) => finding.degraded !== true)
+        .filter((finding) => finding.degraded !== true && finding.advisory !== true)
+        .map((finding) => finding.rule),
+    );
+    const hintedRules = new Set(
+      evaluation.notes
+        .filter((finding) => finding.advisory === true)
         .map((finding) => finding.rule),
     );
     for (const entry of collected) {
@@ -115,6 +122,8 @@ export function createMutationInspector({
           fileNotes.push({ ...finding, degraded: true });
         } else if (notedRules.has(finding.rule)) {
           fileNotes.push(finding);
+        } else if (hintedRules.has(finding.rule)) {
+          fileNotes.push({ ...finding, advisory: true });
         }
       }
       if (fileNotes.length > 0) {

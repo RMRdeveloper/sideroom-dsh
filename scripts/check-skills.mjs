@@ -185,12 +185,6 @@ function verifyHostAlignment({ skillName, frontmatter, body, label }) {
       );
     }
   }
-  if (skillName === 'sideroom-persona') {
-    check(
-      !/Blocked on `write`\/`edit`/i.test(body),
-      `${label}: must not claim active write/edit blocking while persona runtime enforcement is unported`,
-    );
-  }
   if (skillName === 'sideroom-grill') {
     check(
       !/index of the option/i.test(body),

@@ -3,9 +3,10 @@
 Quality layer for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), ported from
 [sideroom-pi](https://github.com/RMRdeveloper/sideroom-pi).
 
-The agent has to load the coding rules before it edits, the lines it adds are checked mechanically, and a
-turn cannot end silently after a mutation: it gets one review request that names the loaded guide and the
-project checks.
+The agent has to load the coding rules before it edits source code, the lines it adds are checked
+mechanically, and turn end fires a review only when concrete evidence calls for one: unresolved
+actionable notes, semantic notes, a non-trivial source change without tests, or a wide change without
+semantic review.
 
 Published as [`@rmrdeveloper/sideroom-dsh`](https://www.npmjs.com/package/@rmrdeveloper/sideroom-dsh).
 
@@ -13,45 +14,47 @@ Published as [`@rmrdeveloper/sideroom-dsh`](https://www.npmjs.com/package/@rmrde
 
 Host-side port. Working today:
 
-| Piece           | Behavior                                                                                                         |
-| --------------- | ---------------------------------------------------------------------------------------------------------------- |
-| Guidelines gate | `write`, `edit`, `apply_patch`, and `str_replace_editor` are denied until the contract and every target guide are loaded |
-| Rule engine     | blocking and note rules over added lines only, with a per-rule circuit breaker                                      |
-| Review          | one request at turn end, after a successful mutation, carrying the checks status                                    |
-| Checks          | detects the project command, confirms the exact command in its own directory, feeds the review                      |
-| Skills          | packaged sideroom skills plus an optional monorepo scan                                                             |
-| Jev review      | advisory notes from TypeSafe's classifier over changed code, plans, questionnaires and completed tasks; off without a key |
+| Piece           | Behavior                                                                                                                      |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Guidelines gate | `write`, `edit`, `apply_patch`, and `str_replace_editor` on source files are denied until the contract and guide are loaded   |
+| Rule engine     | blocking, actionable note, and advisory hint rules over added lines only, with a per-rule circuit breaker                     |
+| Review          | evidence-driven steering at turn end: fires on actionable/semantic notes, untested non-trivial diffs, or wide unreviewed diffs |
+| Persona voice   | prompt-only plain, direct voice injected in the system prompt (`prompt.persona`)                                              |
+| Skills          | packaged sideroom skills plus an optional monorepo scan                                                                       |
+| Jev review      | advisory notes from TypeSafe's classifier over changed code, plans, completed tasks and (opt-in) questionnaires               |
 
-Not ported yet: the TUI board, the edited-files strip, `sideroom_ask`, the browser companion,
-`sideroom_research`, and the active half of persona (`sideroom_persona`, the always-on reminder and the
-prose and artifact enforcement). The persona guide itself is packaged and registered as a skill.
+Not ported yet: the TUI board, the edited-files strip, `sideroom_ask`, the browser companion, and
+`sideroom_research`.
 
 ## How it behaves
 
 ### Guidelines gate
 
-Before the first mutation of a turn, the agent calls `sideroom_guidelines` with a target path. The tool
-returns the 20 canonical rules plus the compact idiomatic guide for that language (and any project-local
-extensions in `.dsh/sideroom/guidelines.md` or `.dsh/sideroom/languages/<guide>.md`) and unlocks the
-mutation tools for the turn. Only that tool counts: a full `read` of the packaged asset is not observed,
-and a failed or partial load does not unlock anything. The loaded set resets when `ttlTurns` expires or
-when the session compacts, clears, or resumes (`force: true` reloads the contract on demand).
+Before the first source mutation of a session, the agent calls `sideroom_guidelines` with a target path.
+The tool returns the 20 canonical rules plus the compact idiomatic guide for that language (and any
+project-local extensions in `.dsh/sideroom/guidelines.md` or `.dsh/sideroom/languages/<guide>.md`) and
+unlocks the mutation tools for the session (`ttlTurns: 0`). Only that tool counts: a full `read` of the
+packaged asset is not observed, and a failed or partial load does not unlock anything. The loaded set
+resets when the session compacts, clears, or resumes, or after `ttlTurns` turns when set above `0`
+(`force: true` reloads the contract on demand).
 
 `apply_patch` and `str_replace_editor` use the same gate and rules. A multi-file patch lists every target
 whose guide is missing, and blocking violations are reported across every offending file in one rejection.
 
-Unrecognized languages get the contract only. Set `guidelines.gateUnrecognized: true` to gate them too;
-the rules still run only for known languages.
+Documentation and configuration files (Markdown, JSON, YAML, text) need no guide by default. Set
+`guidelines.gateUnrecognized: true` to gate them too; the rules still run only for known languages.
 
 ### Rules
 
 Only the added lines are inspected, computed with positional diffing so unchanged surrounding context is
-not re-flagged. Three rules block; the rest are notes appended to the tool result (or attached as
+not re-flagged. Rules are split into three tiers appended to the tool result (or attached as
 `additionalContexts` in Programmatic Tool Calling and `value`-bearing tool results):
 
 - Block: braced conditionals, explicit `any`, swallowed errors.
-- Note: clear names, stale comments, commented-out code, debug artifacts, suppressed type errors
-  (`@ts-ignore` and `@ts-nocheck`; `@ts-expect-error` is allowed).
+- Note (actionable, keeps end-of-turn review open): stale comments, commented-out code, debug artifacts,
+  suppressed type errors (`@ts-ignore` and `@ts-nocheck`; `@ts-expect-error` is allowed), focused tests
+  (`.only` / `fit` / `fdescribe` / `fcontext` in test files).
+- Hint (advisory, does not keep review open): clear names (`info`, `temp`, `tmp`, `obj`, `val`, `x`, `arr`).
 
 Strings and comments are masked before the checks, so `'any'`, `anyValue`, and a comment that
 mentions `@ts-ignore` do not count. A rule that blocks `degradeAfter` calls in a turn becomes a note until
@@ -62,27 +65,21 @@ and `insert`; `view` is not a mutation.
 
 ### Review
 
-After a successful mutation, turn end sends a steering message (up to `review.maxPasses`, or capped by
-`review.subagents` for subagents): re-check every changed file against the loaded guide, address any
-remaining mechanical notes, and run the relevant formatter, linter, type checks, and tests. When `checks`
-observed a green run of the detected command after the latest mutation in that directory, the review
-reuses it instead of asking for a rerun; when the latest run failed, the review names the failed check.
+With `review.skipWhenVerified: true` (default), turn end sends a steering message (up to `review.maxPasses`,
+or capped by `review.subagents` for subagents) only when concrete evidence calls for one:
+
+- an unresolved actionable rule note or a rule degraded by the circuit breaker,
+- a semantic note from Jev,
+- a non-trivial source change (`nonTrivialSourceLines`, default `15`) with no test file changed in a project
+  that has a test setup, or
+- a wide source diff (`unreviewedDiffFiles: 3` or `unreviewedDiffLines: 80`) without a Jev semantic review.
+
+Clean runs without those signals and documentation-only changes close without spending an extra turn or a
+review pass; a corrective pass needs a new signal to earn a second one. Set `review.skipWhenVerified: false`
+to always review after code edits.
 
 The review is skipped when the turn is aborted, and it is cleared when the next turn starts, so a mutation
 from an earlier turn never produces a late review.
-
-### Checks
-
-The tracker detects the project command from `package.json` and the lockfile (`check` → `test` → `lint` →
-`typecheck` → `types`), `pytest -q` from `pyproject.toml`, `setup.py`, or `pytest.ini`, `go test ./...` from
-`go.mod`, `cargo test` from `Cargo.toml`, and `make check` from a `Makefile`.
-
-A result turns green only when the shell command matches the detected command (or a direct equivalent such
-as `npm test`/`npm run test`, `bun test`/`bun run test`, or `pytest`/`uv run pytest`/`poetry run pytest`),
-ran in that directory (respecting shell `workdir`), completed cleanly in the foreground (`exitCode === 0`,
-not timed out or backgrounded), and started after the latest mutation there. Extra arguments,
-`cd other && ...`, newlines, and joined commands are not confirmed. A failed rerun marks the check failed,
-a mutation invalidates green (and re-detects after `package.json` edits), and a new turn resets state.
 
 ### Jev review
 
@@ -131,21 +128,29 @@ The bundle patch ships these defaults:
     - id: sideroom
       name: '@rmrdeveloper/sideroom-dsh'
       config:
-        guidelines: { enabled: true, gateUnrecognized: false, ttlTurns: 1 }
+        guidelines: { enabled: true, gateUnrecognized: false, ttlTurns: 0 }
         rules:
           enabled: true
           blocking: [braced-conditionals, explicit-any, swallowed-errors]
           notes:
-            - clear-names
             - stale-comments
             - commented-code
             - debug-artifacts
             - suppressed-type-errors
+            - focused-tests
+          hints:
+            - clear-names
           degradeAfter: 3
           resetAfter: 5
-        review: { enabled: true, maxPasses: 2, skipWhenVerified: false, subagents: once }
-        prompt: { contract: true, explain: true }
-        checks: { enabled: true }
+        review:
+          enabled: true
+          maxPasses: 2
+          skipWhenVerified: true
+          nonTrivialSourceLines: 15
+          unreviewedDiffLines: 80
+          unreviewedDiffFiles: 3
+          subagents: once
+        prompt: { contract: true, explain: true, persona: true }
         skills:
           enabled: true
           packaged: true
@@ -166,6 +171,8 @@ The bundle patch ships these defaults:
           scanForConsumers: false
           reviewPlans: true
           reviewWorkflows: true
+          reviewQuestions: false
+          concurrency: 2
           calibrate: false
 ```
 
@@ -193,7 +200,7 @@ and `paths`. `tsc` does not rewrite path mappings, so the build runs `tsc-alias`
 `lib/` uses relative imports and the plugin keeps working on plain Node.
 
 `tsc` compiles `index.ts` and `src/` (except `src/client/`) into `lib/`, and the bundle loads
-`lib/index.js`. Tests live next to the file they cover (`src/checks/tracker.test.ts`, `index.test.ts`)
+`lib/index.js`. Tests live next to the file they cover (`src/runtime/coordinator.test.ts`, `index.test.ts`)
 and compile to `lib/**/*.test.js`, which is ignored and excluded from the package. `lib/` is committed
 so the plugin works from a clone without a build step; run `npm run build` before committing source
 changes.
@@ -227,6 +234,5 @@ publish, `npm trust`, the `npm` environment, and what to check afterwards — is
 
 ## Attribution
 
-MIT. Ported from [sideroom-pi](https://github.com/RMRdeveloper/sideroom-pi). Every skill except
-`sideroom-persona` adapts one from [Matt Pocock's skills](https://github.com/mattpocock/skills)
-(MIT, Copyright (c) 2026 Matt Pocock).
+MIT. Ported from [sideroom-pi](https://github.com/RMRdeveloper/sideroom-pi). The workflow skills adapt
+[Matt Pocock's skills](https://github.com/mattpocock/skills) (MIT, Copyright (c) 2026 Matt Pocock).

@@ -6,7 +6,6 @@ import type {
   PreToolDecision,
   ToolExecutionResult,
 } from '@deepseek-ai/dsh-tools';
-import { createCheckTracker } from '@/checks/tracker.js';
 import { Config, normalizeConfig } from '@/config.js';
 import {
   mutationInspectionOf,
@@ -60,7 +59,6 @@ export function apply(ctx: Context, config: unknown): Promise<void> {
     guidelinesTtlTurns: settings.guidelines.ttlTurns,
     reviewMaxPasses: settings.review.maxPasses,
   });
-  const checks = createCheckTracker();
   const notes = createPendingNotes();
   const guides = createGuides(PACKAGE_ROOT);
   const inspector = createMutationInspector({ settings, store, notes });
@@ -89,7 +87,6 @@ export function apply(ctx: Context, config: unknown): Promise<void> {
   const coordinator = createTurnCoordinator({
     settings,
     store,
-    checks,
     notes,
     inspector,
     jev,

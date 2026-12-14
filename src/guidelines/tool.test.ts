@@ -53,9 +53,9 @@ test('the tool is registered under its public name', () => {
   assert.equal(definition.name, 'sideroom_guidelines');
   assert.equal(
     definition.description,
-    'Load the coding guidelines before editing. Returns the 20 canonical rules plus the guide '
-    + 'for the target file language. Call this once per run before the first write/edit: '
-    + 'mutations are denied until the matching guide is loaded.',
+    'Load the coding guidelines before editing a source file. Returns the 20 canonical rules plus the guide '
+    + 'for the target file language. Reuse loaded guides across the session; reload after compaction. '
+    + 'Mutations of source files are denied until the matching guide is loaded.',
   );
 });
 

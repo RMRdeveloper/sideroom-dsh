@@ -1,23 +1,3 @@
-export const PROBE_EXTENSIONS = [
-  '.ts',
-  '.tsx',
-  '.js',
-  '.jsx',
-  '.mjs',
-  '.cjs',
-  '.py',
-  '.go',
-  '.rs',
-  '.php',
-] as const;
-
-export const PROBE_INDEXES = [
-  'index.ts',
-  'index.tsx',
-  'index.js',
-  'index.jsx',
-] as const;
-
 export const SKIP_DIRECTORIES: ReadonlySet<string> = new Set([
   '.git',
   '.hg',
@@ -48,6 +28,3 @@ export const SPECIFIER_IMPORT_PATTERNS: readonly RegExp[] = [
 
 export const PYTHON_IMPORT_PATTERN
   = /^[ \t]*from\s+(\.+)([\w.]*)\s+import\b/gmu;
-
-export const TEST_PATH_PATTERN
-  = /(?:^|\/)(?:__tests__|tests?|specs?)\/|(?:[._-](?:test|spec))\.[^/]+$|(?:^|\/)test_[^/]+$|Test\.java$/u;

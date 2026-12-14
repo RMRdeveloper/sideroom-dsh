@@ -5,7 +5,7 @@
         guidelines:
           enabled: true
           gateUnrecognized: false
-          ttlTurns: 1
+          ttlTurns: 0
         rules:
           enabled: true
           blocking:
@@ -13,23 +13,27 @@
             - explicit-any
             - swallowed-errors
           notes:
-            - clear-names
             - stale-comments
             - commented-code
             - debug-artifacts
             - suppressed-type-errors
+            - focused-tests
+          hints:
+            - clear-names
           degradeAfter: 3
           resetAfter: 5
         review:
           enabled: true
           maxPasses: 2
-          skipWhenVerified: false
+          skipWhenVerified: true
+          nonTrivialSourceLines: 15
+          unreviewedDiffLines: 80
+          unreviewedDiffFiles: 3
           subagents: once
         prompt:
           contract: true
           explain: true
-        checks:
-          enabled: true
+          persona: true
         skills:
           enabled: true
           packaged: true
@@ -50,4 +54,6 @@
           scanForConsumers: false
           reviewPlans: true
           reviewWorkflows: true
+          reviewQuestions: false
+          concurrency: 2
           calibrate: false

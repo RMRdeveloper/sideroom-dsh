@@ -1,31 +1,40 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createRunStore } from '@/state/store.js';
+import { createRunStore, type PendingReview } from '@/state/store.js';
 
 function reviewFor(
   cwd: string,
   {
     cwds = [cwd],
     files = [],
+    sourceFiles = files,
+    mutatedTest = false,
+    addedSourceLines = 0,
     degradedRules = [],
     openNotes = [],
   }: {
     cwds?: string[];
     files?: string[];
-    degradedRules?: string[];
-    openNotes?: Array<{ target: string; rules: string[] }>;
+    sourceFiles?: string[];
+    mutatedTest?: boolean;
+    addedSourceLines?: number;
+    degradedRules?: PendingReview['degradedRules'];
+    openNotes?: PendingReview['openNotes'];
   } = {},
-): {
-  cwd: string;
-  cwds: string[];
-  files: string[];
-  degradedRules: string[];
-  openNotes: Array<{ target: string; rules: string[] }>;
-} {
-  return { cwd, cwds, files, degradedRules, openNotes };
+): PendingReview {
+  return {
+    cwd,
+    cwds,
+    files,
+    sourceFiles,
+    mutatedTest,
+    addedSourceLines,
+    degradedRules,
+    openNotes,
+  };
 }
 
-test('a new turn clears loaded guides and the armed review', () => {
+test('loaded guides persist across turns by default (session TTL) and armed review resets', () => {
   const store = createRunStore();
   store.beginTurn('agent-1', 1);
   store.markLoaded('agent-1', 'contract');
@@ -34,12 +43,20 @@ test('a new turn clears loaded guides and the armed review', () => {
   assert.deepEqual(store.pendingReview('agent-1'), reviewFor('/project'));
 
   store.beginTurn('agent-1', 2);
-  assert.equal(store.isLoaded('agent-1', 'contract'), false);
+  assert.equal(store.isLoaded('agent-1', 'contract'), true);
   assert.equal(store.pendingReview('agent-1'), null);
 });
 
+test('ttlTurns of 1 clears loaded guides on a new turn', () => {
+  const store = createRunStore({ guidelinesTtlTurns: 1 });
+  store.beginTurn('agent-1', 1);
+  store.markLoaded('agent-1', 'contract');
+  store.beginTurn('agent-1', 2);
+  assert.equal(store.isLoaded('agent-1', 'contract'), false);
+});
+
 test('the same turn keeps its loaded guides and review', () => {
-  const store = createRunStore();
+  const store = createRunStore({ guidelinesTtlTurns: 1 });
   store.beginTurn('agent-1', 1);
   store.markLoaded('agent-1', 'typescript');
   store.armReview({ agentId: 'agent-1', cwd: '/project' });
@@ -57,6 +74,60 @@ test('a sent review is not offered again when reviewMaxPasses is 1', () => {
 
   store.armReview({ agentId: 'agent-1', cwd: '/project' });
   assert.equal(store.pendingReview('agent-1'), null);
+});
+
+test('clearPendingReview clears the pending review without spending a pass', () => {
+  const store = createRunStore({ reviewMaxPasses: 1 });
+  store.beginTurn('agent-1', 1);
+  store.armReview({
+    agentId: 'agent-1',
+    cwd: '/project',
+    files: ['src/a.ts'],
+  });
+  store.clearPendingReview('agent-1');
+  assert.equal(store.pendingReview('agent-1'), null);
+
+  store.armReview({
+    agentId: 'agent-1',
+    cwd: '/project',
+    files: ['src/b.ts'],
+  });
+  assert.deepEqual(
+    store.pendingReview('agent-1'),
+    reviewFor('/project', { files: ['src/b.ts'] }),
+  );
+});
+
+test('docs-only mutations do not arm a code review while test and source files are tracked separately', () => {
+  const store = createRunStore();
+  store.beginTurn('agent-1', 1);
+  store.armReview({
+    agentId: 'agent-1',
+    cwd: '/project',
+    mutations: [
+      { path: 'README.md', addedLines: 30 },
+      { path: 'config.json', addedLines: 5 },
+    ],
+  });
+  assert.equal(store.pendingReview('agent-1'), null);
+
+  store.armReview({
+    agentId: 'agent-1',
+    cwd: '/project',
+    mutations: [
+      { path: 'src/app.ts', addedLines: 12 },
+      { path: 'src/app.test.ts', addedLines: 20 },
+    ],
+  });
+  assert.deepEqual(
+    store.pendingReview('agent-1'),
+    reviewFor('/project', {
+      files: ['src/app.ts', 'src/app.test.ts'],
+      sourceFiles: ['src/app.ts'],
+      mutatedTest: true,
+      addedSourceLines: 12,
+    }),
+  );
 });
 
 test('a review can re-arm up to reviewMaxPasses within the same turn', () => {
@@ -105,7 +176,7 @@ test('loaded guides persist across consecutive turns within guidelinesTtlTurns',
   assert.equal(store.isLoaded('agent-1', 'typescript'), false);
 });
 
-test('turn regression clears guides regardless of TTL', () => {
+test('turn regression clears guides when ttlTurns is positive', () => {
   const store = createRunStore({ guidelinesTtlTurns: 5 });
   store.beginTurn('agent-1', 3);
   store.markLoaded('agent-1', 'typescript');
@@ -199,8 +270,8 @@ test('marking a review sent clears the stored cwd', () => {
   assert.deepEqual(store.pendingReview('agent-1'), reviewFor('/other'));
 });
 
-test('state is fresh before the first turn begins', () => {
-  const store = createRunStore();
+test('state is fresh before the first turn begins when ttlTurns is positive', () => {
+  const store = createRunStore({ guidelinesTtlTurns: 1 });
   store.markLoaded('agent-1', 'contract');
   assert.equal(store.isLoaded('agent-1', 'contract'), true);
   store.beginTurn('agent-1', 1);

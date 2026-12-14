@@ -3,6 +3,7 @@ import { RULES, type Finding } from '@/rules/types.js';
 const LABELS = {
   blocked: 'blocked',
   note: 'note',
+  hint: 'hint',
   degraded: 'note (rule keeps firing)',
 } as const;
 
@@ -79,9 +80,12 @@ Fix those lines and retry the same call. A rule that keeps firing degrades to a 
 
 export function notesText({ notes, filePath }: NotesTextInput): string {
   const lines = notes
-    .map((finding) =>
-      describeFinding(finding, finding.degraded === true ? 'degraded' : 'note'),
-    )
+    .map((finding) => {
+      if (finding.degraded === true) {
+        return describeFinding(finding, 'degraded');
+      }
+      return describeFinding(finding, finding.advisory === true ? 'hint' : 'note');
+    })
     .join('\n');
   return `Sideroom notes for ${filePath}:
 ${lines}`;

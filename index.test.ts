@@ -77,7 +77,7 @@ const WRITE_EXEC = {
 
 const NOTE_EXEC = {
   name: 'write',
-  arguments: { file_path: APP_PATH, content: 'const data = getRows();\n' },
+  arguments: { file_path: APP_PATH, content: 'const temp = getRows();\n' },
   callId: 'note-1',
   agent: { id: AGENT_ID, session: SESSION },
 };
@@ -196,11 +196,11 @@ function captureWarnings(): { messages: unknown[]; restore(): void } {
   };
 }
 
-function createCheckDirectory(): string {
-  const directory = mkdtempSync(join(tmpdir(), 'sideroom-checks-'));
+function createTestProjectDirectory(): string {
+  const directory = mkdtempSync(join(tmpdir(), 'sideroom-project-'));
   writeFileSync(
     join(directory, 'package.json'),
-    JSON.stringify({ scripts: { check: 'node -e "process.exit(0)"' } }),
+    JSON.stringify({ scripts: { test: 'node --test' } }),
   );
   return directory;
 }
@@ -325,16 +325,22 @@ test('an unknown section is reported as a warning', async () => {
   ]);
 });
 
-test('apply registers the guidelines tool and both prompt sections', async () => {
+test('apply registers the guidelines tool and all three prompt sections', async () => {
   const harness = createHarness();
   await apply(harness.context, {});
   assert.ok(harness.tools.has(GUIDELINES_TOOL));
-  assert.deepEqual(harness.sections, ['sideroom.contract', 'sideroom.explain']);
+  assert.deepEqual(harness.sections, [
+    'sideroom.contract',
+    'sideroom.explain',
+    'sideroom.persona',
+  ]);
 });
 
 test('the prompt sections follow the settings', async () => {
   const harness = createHarness();
-  await apply(harness.context, { prompt: { contract: false, explain: false } });
+  await apply(harness.context, {
+    prompt: { contract: false, explain: false, persona: false },
+  });
   assert.deepEqual(harness.sections, []);
 });
 
@@ -404,9 +410,19 @@ test('sideroom_guidelines appends project-local guidelines from the workspace fs
   assert.match(loaded.content, /Always validate at HTTP boundaries\./);
 });
 
-test('a new turn clears the loaded guides', async () => {
+test('loaded guides persist across turns by default and expire when ttlTurns is 1', async () => {
+  const sessionHarness = createHarness();
+  await apply(sessionHarness.context, {});
+  const sessionPreStep = listenerFor(sessionHarness, 'agent/pre-step');
+  const sessionPreExecute = listenerFor(sessionHarness, 'tools/pre-execute');
+  sessionPreStep({ agent: { id: AGENT_ID }, turn: 1 }, () => undefined);
+  await guidelinesTool(sessionHarness).execute({ path: APP_PATH }, WRITE_EXEC);
+  assert.equal(await sessionPreExecute(WRITE_EXEC, () => undefined), undefined);
+  sessionPreStep({ agent: { id: AGENT_ID }, turn: 2 }, () => undefined);
+  assert.equal(await sessionPreExecute(WRITE_EXEC, () => undefined), undefined);
+
   const harness = createHarness();
-  await apply(harness.context, {});
+  await apply(harness.context, { guidelines: { ttlTurns: 1 } });
   const preStep = listenerFor(harness, 'agent/pre-step');
   const preExecute = listenerFor(harness, 'tools/pre-execute');
   const guidelines = guidelinesTool(harness);
@@ -601,8 +617,8 @@ test('a broken inspection is reported and the call continues', async () => {
   assert.match(String(warnings.messages[0]), /missing call id/);
 });
 
-test('a green check run is reused in the review', async () => {
-  const directory = createCheckDirectory();
+test('a small clean edit closes quietly while a non-trivial source edit without tests fires review', async () => {
+  const directory = createTestProjectDirectory();
   try {
     const harness = createHarness({
       services: { workingDirectory: workingDirectoryService(directory) },
@@ -614,69 +630,76 @@ test('a green check run is reused in the review', async () => {
     const accept = (): Promise<{ kind: string }> =>
       Promise.resolve({ kind: 'accept' });
 
-    preStep({ agent: SHELL_EXEC.agent, turn: 1 }, () => undefined);
-    await guidelinesTool(harness).execute({ path: APP_PATH }, SHELL_EXEC);
-    await preExecute(SHELL_EXEC, () => undefined);
-    await postExecute(SHELL_EXEC, { isError: false, content: [] }, accept);
-    const mutationExec = { ...WRITE_EXEC, agent: SHELL_EXEC.agent };
-    await preExecute(mutationExec, () => undefined);
-    await postExecute(mutationExec, { isError: false, content: [] }, accept);
-    const secondCheck = { ...SHELL_EXEC, callId: 'shell-2' };
-    await preExecute(secondCheck, () => undefined);
-    await postExecute(secondCheck, { isError: false, content: [] }, accept);
+    preStep({ agent: { id: AGENT_ID, session: SESSION }, turn: 1 }, () => undefined);
+    await guidelinesTool(harness).execute({ path: APP_PATH }, WRITE_EXEC);
+    await preExecute(WRITE_EXEC, () => undefined);
+    await postExecute(WRITE_EXEC, { isError: false, content: [] }, accept);
 
-    const steer = captureSteer();
+    const quietSteer = captureSteer();
     await listenerFor(harness, 'agent/turn-stopping')({
-      agent: steer.agent,
+      agent: quietSteer.agent,
       turn: 1,
       signal: new AbortController().signal,
     });
-    assert.equal(steer.messages.length, 1);
-    const message = steer.messages[0] as ReviewMessage;
+    assert.equal(quietSteer.messages.length, 0);
+
+    const bigExec = {
+      ...WRITE_EXEC,
+      callId: 'write-big',
+      arguments: {
+        file_path: APP_PATH,
+        content: Array.from(
+          { length: 16 },
+          (_, index) => `export const value${String(index)} = ${String(index)};`,
+        ).join('\n'),
+      },
+    };
+    await preExecute(bigExec, () => undefined);
+    await postExecute(bigExec, { isError: false, content: [] }, accept);
+
+    const loudSteer = captureSteer();
+    await listenerFor(harness, 'agent/turn-stopping')({
+      agent: loudSteer.agent,
+      turn: 1,
+      signal: new AbortController().signal,
+    });
+    assert.equal(loudSteer.messages.length, 1);
+    const message = loudSteer.messages[0] as ReviewMessage;
     assert.match(
       message.content[0].text,
-      /Checks already green this run: `npm run check`/,
+      /non-trivial amount of source code and changed no test file/,
     );
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
 });
 
-test('a failed check run is reported as detected', async () => {
-  const directory = createCheckDirectory();
-  try {
-    const harness = createHarness({
-      services: { workingDirectory: workingDirectoryService(directory) },
-    });
-    await apply(harness.context, {});
-    const preStep = listenerFor(harness, 'agent/pre-step');
-    const preExecute = listenerFor(harness, 'tools/pre-execute');
-    const postExecute = listenerFor(harness, 'tools/post-execute');
-    const accept = (): Promise<{ kind: string }> =>
-      Promise.resolve({ kind: 'accept' });
+test('documentation-only edits need no guide and skip code review', async () => {
+  const harness = createHarness();
+  await apply(harness.context, { review: { skipWhenVerified: false } });
+  const preStep = listenerFor(harness, 'agent/pre-step');
+  const preExecute = listenerFor(harness, 'tools/pre-execute');
+  const postExecute = listenerFor(harness, 'tools/post-execute');
+  const accept = (): Promise<{ kind: string }> =>
+    Promise.resolve({ kind: 'accept' });
 
-    preStep({ agent: SHELL_EXEC.agent, turn: 1 }, () => undefined);
-    await guidelinesTool(harness).execute({ path: APP_PATH }, SHELL_EXEC);
-    await preExecute(SHELL_EXEC, () => undefined);
-    await postExecute(SHELL_EXEC, { isError: true, content: [] }, accept);
-    const mutationExec = { ...WRITE_EXEC, agent: SHELL_EXEC.agent };
-    await preExecute(mutationExec, () => undefined);
-    await postExecute(mutationExec, { isError: false, content: [] }, accept);
+  const docsExec = {
+    name: 'write',
+    arguments: { file_path: 'README.md', content: '# Notes\n' },
+    callId: 'docs-1',
+    agent: { id: AGENT_ID, session: SESSION },
+  };
+  preStep({ agent: docsExec.agent, turn: 1 }, () => undefined);
+  assert.equal(await preExecute(docsExec, () => undefined), undefined);
+  await postExecute(docsExec, { isError: false, content: [] }, accept);
 
-    const steer = captureSteer();
-    await listenerFor(harness, 'agent/turn-stopping')({
-      agent: steer.agent,
-      turn: 1,
-      signal: new AbortController().signal,
-    });
-    const message = steer.messages[0] as ReviewMessage;
-    assert.match(
-      message.content[0].text,
-      /Detected check command: `npm run check`/,
-    );
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  const steer = captureSteer();
+  await listenerFor(harness, 'agent/turn-stopping')({
+    agent: steer.agent,
+    turn: 1,
+    signal: new AbortController().signal,
+  });
+  assert.equal(steer.messages.length, 0);
 });
 
 test('a turn without a mutation sends no review', async () => {
@@ -708,7 +731,7 @@ test('an aborted turn sends no review', async () => {
 
 test('the review is sent only once per turn', async () => {
   const harness = createHarness();
-  await apply(harness.context, {});
+  await apply(harness.context, { review: { skipWhenVerified: false } });
   await armReview(harness);
   const steer = captureSteer();
   const turnStopping = listenerFor(harness, 'agent/turn-stopping');
@@ -726,7 +749,7 @@ test('a failing steer is reported instead of crashing', async () => {
   const warnings = captureWarnings();
   try {
     const harness = createHarness();
-    await apply(harness.context, {});
+    await apply(harness.context, { review: { skipWhenVerified: false } });
     await armReview(harness);
     await listenerFor(harness, 'agent/turn-stopping')({
       agent: {
@@ -787,7 +810,10 @@ test('Jev stays silent without a key', async () => {
   const restoreKey = withApiKey(undefined);
   const probe = stubFetch(JEV_ANSWER);
   try {
-    await apply(harness.context, { jev: { enabled: true, timeoutMs: 200 } });
+    await apply(harness.context, {
+      review: { skipWhenVerified: false },
+      jev: { enabled: true, timeoutMs: 200 },
+    });
     await armReview(harness);
     const steer = captureSteer();
     await listenerFor(harness, 'agent/turn-stopping')({
@@ -821,7 +847,10 @@ test('a Jev gate rejection leaves the review without notes', async () => {
     }),
   );
   try {
-    await apply(harness.context, { jev: { enabled: true, timeoutMs: 200 } });
+    await apply(harness.context, {
+      review: { skipWhenVerified: false },
+      jev: { enabled: true, timeoutMs: 200 },
+    });
     await armReview(harness);
     const steer = captureSteer();
     await listenerFor(harness, 'agent/turn-stopping')({
@@ -848,7 +877,10 @@ test('a failing Jev request does not break the review', async () => {
   const restoreKey = withApiKey('test-key');
   const probe = stubFetch('boom', 500);
   try {
-    await apply(harness.context, { jev: { enabled: true, timeoutMs: 200 } });
+    await apply(harness.context, {
+      review: { skipWhenVerified: false },
+      jev: { enabled: true, timeoutMs: 200 },
+    });
     await armReview(harness);
     const steer = captureSteer();
     await listenerFor(harness, 'agent/turn-stopping')({
@@ -1197,8 +1229,8 @@ const ASK_ANSWER = JSON.stringify({
   },
 });
 
-test('a questionnaire note is appended to the answer result', async () => {
-  const harness = createHarness({
+test('a questionnaire note is appended when reviewQuestions is enabled and skipped by default', async () => {
+  const defaultHarness = createHarness({
     services: {
       fs: writableFileSystem(JEV_FILE_CONTENT),
       workingDirectory: workingDirectoryService('/repo'),
@@ -1207,7 +1239,28 @@ test('a questionnaire note is appended to the answer result', async () => {
   const restoreKey = withApiKey('test-key');
   const probe = stubFetch(ASK_ANSWER);
   try {
-    await apply(harness.context, { jev: { enabled: true, timeoutMs: 200 } });
+    await apply(defaultHarness.context, { jev: { enabled: true, timeoutMs: 200 } });
+    listenerFor(defaultHarness, 'agent/pre-step')({ agent: { id: AGENT_ID }, turn: 1 }, () => undefined);
+    const decision = { kind: 'accept' };
+    assert.deepEqual(
+      await listenerFor(defaultHarness, 'tools/post-execute')(
+        ASK_EXEC,
+        { isError: false, content: [] },
+        () => Promise.resolve(decision),
+      ),
+      decision,
+    );
+    assert.equal(probe.calls, 0);
+
+    const harness = createHarness({
+      services: {
+        fs: writableFileSystem(JEV_FILE_CONTENT),
+        workingDirectory: workingDirectoryService('/repo'),
+      },
+    });
+    await apply(harness.context, {
+      jev: { enabled: true, reviewQuestions: true, timeoutMs: 200 },
+    });
     const preStep = listenerFor(harness, 'agent/pre-step');
     preStep({ agent: { id: AGENT_ID }, turn: 1 }, () => undefined);
     const augmented = (await listenerFor(harness, 'tools/post-execute')(
@@ -1240,7 +1293,9 @@ test('a failed questionnaire review leaves the result untouched', async () => {
   const restoreKey = withApiKey('test-key');
   const probe = stubFetch('boom', 500);
   try {
-    await apply(harness.context, { jev: { enabled: true, timeoutMs: 200 } });
+    await apply(harness.context, {
+      jev: { enabled: true, reviewQuestions: true, timeoutMs: 200 },
+    });
     const preStep = listenerFor(harness, 'agent/pre-step');
     preStep({ agent: { id: AGENT_ID }, turn: 1 }, () => undefined);
     const decision = { kind: 'accept' };
@@ -1257,57 +1312,67 @@ test('a failed questionnaire review leaves the result untouched', async () => {
   }
 });
 
-test('a failed check with a completion claim gets a task note', async () => {
-  const directory = createCheckDirectory();
-  try {
-    const harness = createHarness({
-      services: {
-        fs: writableFileSystem(JEV_FILE_CONTENT),
-        workingDirectory: workingDirectoryService(directory),
-      },
-    });
-    const restoreKey = withApiKey('test-key');
-    const probe = stubFetch(
-      JSON.stringify({
-        model: 'jev-1.14.0',
-        answers: {
-          'would-reject': { noul: 0.95 },
-          'todo-contradicts-check': { noul: 0.9 },
-        },
-      }),
-    );
-    try {
-      await apply(harness.context, { jev: { enabled: true, timeoutMs: 200 } });
-      const preStep = listenerFor(harness, 'agent/pre-step');
-      const preExecute = listenerFor(harness, 'tools/pre-execute');
-      const postExecute = listenerFor(harness, 'tools/post-execute');
-      preStep({ agent: { id: AGENT_ID }, turn: 1 }, () => undefined);
-      const failedShell = { ...SHELL_EXEC, callId: 'shell-fail' };
-      await preExecute(failedShell, () => undefined);
-      await postExecute(failedShell, { isError: true, content: [] }, () =>
-        Promise.resolve({ kind: 'accept' }),
+test('a completion claim contradicted by changed code evidence gets a task note', async () => {
+  const harness = createHarness({
+    services: {
+      fs: writableFileSystem(JEV_FILE_CONTENT),
+      workingDirectory: workingDirectoryService('/repo'),
+    },
+  });
+  const restoreKey = withApiKey('test-key');
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = (): Promise<Response> => {
+    calls += 1;
+    if (calls === 1) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            model: 'jev-1.14.0',
+            answers: { 'would-reject': { noul: 0.2 } },
+          }),
+          { status: 200 },
+        ),
       );
-      const todoExec = {
-        name: 'todo_write',
-        arguments: {
-          todos: [{ content: 'Ship it', status: 'completed' }],
-        },
-        callId: 'todo-1',
-        agent: { id: AGENT_ID, session: SESSION },
-      };
-      const augmented = (await postExecute(
-        todoExec,
-        { isError: false, content: [] },
-        () => Promise.resolve({ kind: 'accept' }),
-      )) as { content?: Array<{ text: string }> };
-      assert.equal(probe.calls, 1);
-      assert.match(augmented.content?.[0]?.text ?? '', /Jev task review/);
-    } finally {
-      probe.restore();
-      restoreKey();
     }
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          model: 'jev-1.14.0',
+          answers: {
+            'would-reject': { noul: 0.95 },
+            'board-completion': { noul: 0.9 },
+          },
+        }),
+        { status: 200 },
+      ),
+    );
+  };
+  try {
+    await apply(harness.context, { jev: { enabled: true, timeoutMs: 200 } });
+    await armReview(harness);
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 25);
+    });
+    const todoExec = {
+      name: 'todo_write',
+      arguments: {
+        todos: [{ content: 'Ship it', status: 'completed' }],
+      },
+      callId: 'todo-1',
+      agent: { id: AGENT_ID, session: SESSION },
+    };
+    const augmented = (await listenerFor(harness, 'tools/post-execute')(
+      todoExec,
+      { isError: false, content: [] },
+      () => Promise.resolve({ kind: 'accept' }),
+    )) as { content?: Array<{ text: string }> };
+    assert.equal(calls, 2);
+    assert.match(augmented.content?.[0]?.text ?? '', /Jev task review/);
+    assert.match(augmented.content?.[0]?.text ?? '', /board-completion/);
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    globalThis.fetch = originalFetch;
+    restoreKey();
   }
 });
 
@@ -1487,59 +1552,6 @@ test('the contract prompt section hides when the step toolSet exposes no mutatio
   assert.match(resolveText({ toolSet: {} }), /Sideroom quality gate/);
 });
 
-test('a DSH foreground bash call with non-zero exitCode marks the check as failed instead of green', async () => {
-  const directory = createCheckDirectory();
-  try {
-    const harness = createHarness({
-      services: { workingDirectory: workingDirectoryService(directory) },
-    });
-    await apply(harness.context, {});
-    const preStep = listenerFor(harness, 'agent/pre-step');
-    const preExecute = listenerFor(harness, 'tools/pre-execute');
-    const postExecute = listenerFor(harness, 'tools/post-execute');
-    const accept = (): Promise<{ kind: string }> =>
-      Promise.resolve({ kind: 'accept' });
-
-    preStep({ agent: SHELL_EXEC.agent, turn: 1 }, () => undefined);
-    await guidelinesTool(harness).execute({ path: APP_PATH }, SHELL_EXEC);
-    const mutationExec = { ...WRITE_EXEC, agent: SHELL_EXEC.agent };
-    await preExecute(mutationExec, () => undefined);
-    await postExecute(mutationExec, { isError: false, content: [] }, accept);
-    const failedRun = { ...SHELL_EXEC, callId: 'shell-exit-1' };
-    await preExecute(failedRun, () => undefined);
-    await postExecute(
-      failedRun,
-      {
-        isError: false,
-        content: [],
-        value: {
-          kind: 'foreground',
-          cwd: directory,
-          exitCode: 1,
-          signal: null,
-          timedOut: false,
-          aborted: false,
-        },
-      },
-      accept,
-    );
-
-    const steer = captureSteer();
-    await listenerFor(harness, 'agent/turn-stopping')({
-      agent: steer.agent,
-      turn: 1,
-      signal: new AbortController().signal,
-    });
-    const message = steer.messages[0] as ReviewMessage;
-    assert.match(
-      message.content[0].text,
-      /Last check failed: `npm run check`\. Fix the failure and rerun it before finishing\./,
-    );
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
-
 test('session compaction and resume events invalidate cached guidelines', async () => {
   const harness = createHarness();
   await apply(harness.context, { guidelines: { ttlTurns: 5 } });
@@ -1654,7 +1666,7 @@ test('clear, resume, compaction/summary, and compaction/end invalidate guides wh
 
 test('synchronous reject in pre-step preserves loaded guides while synchronous enter advances turns', async () => {
   const harness = createHarness();
-  await apply(harness.context, {});
+  await apply(harness.context, { guidelines: { ttlTurns: 1 } });
   const preStep = listenerFor(harness, 'agent/pre-step');
   const preExecute = listenerFor(harness, 'tools/pre-execute');
 

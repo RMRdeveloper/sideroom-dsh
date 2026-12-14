@@ -1,17 +1,20 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type {
-  JevQuestionnaireState,
-  JevTodoState,
+import {
+  buildFileState,
+  type JevQuestionnaireState,
+  type JevTodoState,
 } from '@/jev/model.js';
 import {
   buildQuestionnaireRequestBody,
   buildTodoRequestBody,
   completedItems,
+  createWorkflowEvidence,
   formatQuestionnaireNotes,
   formatTodoNotes,
   readQuestionnaire,
   readTodoList,
+  recordFileEvidence,
 } from '@/jev/workflow.js';
 
 const ARGS = {
@@ -305,30 +308,47 @@ test('only items newly completed count', () => {
   assert.deepEqual(completedItems([], next), ['One', 'Two']);
 });
 
-test('the todo state carries the items and the check', () => {
+test('the todo state carries the completed items and changed file evidence', () => {
+  const evidence = createWorkflowEvidence();
+  assert.equal(
+    buildTodoRequestBody({ items: ['Ship it'], evidence, model: 'jev-latest' }),
+    undefined,
+  );
+  recordFileEvidence(
+    evidence,
+    buildFileState({
+      path: 'src/app.ts',
+      body: 'export const ready = true;\n',
+      kind: 'write',
+      addedLines: ['export const ready = true;'],
+    }),
+  );
   const request = buildTodoRequestBody({
     items: ['Ship it'],
-    check: { command: 'npm run check', status: 'failed' },
+    evidence,
     model: 'jev-latest',
   });
+  assert.ok(request !== undefined);
   const state = request.state as JevTodoState;
-  assert.equal(state.kind, 'todo');
+  assert.equal(state.kind, 'completion');
   assert.deepEqual(state.items, ['Ship it']);
-  assert.deepEqual(state.check, { command: 'npm run check', status: 'failed' });
+  assert.equal(state.evidence.files.length, 1);
+  assert.equal(state.evidence.files[0].file.path, 'src/app.ts');
+  assert.equal(state.evidence.partial, false);
   assert.ok('would-reject' in request.questions);
-  assert.ok('todo-contradicts-check' in request.questions);
+  assert.ok('board-completion' in request.questions);
 });
 
 test('the todo notes name the model and the rules', () => {
   const text = formatTodoNotes([
     {
       path: 'todos',
-      ruleId: 'todo-contradicts-check',
+      ruleId: 'board-completion',
       probability: 0.9,
       model: 'jev-1.14.0',
     },
   ]);
   assert.match(text, /Jev task review \(model jev-1\.14\.0/);
-  assert.match(text, /\[todo-contradicts-check\] p=0\.90/);
-  assert.match(text, /failed or missing check is not proof/);
+  assert.match(text, /\[board-completion\] p=0\.90/);
+  assert.match(text, /missing evidence is not proof/);
 });

@@ -10,7 +10,8 @@ metadata:
 # Sideroom architecture
 
 Name the architectural decisions a change forces, and settle the ones that matter
-before the code picks them by default.
+before the code picks them by default. This skill settles decisions and delegates
+qualifying ADRs; it does not implement code on its own.
 
 ## What counts
 

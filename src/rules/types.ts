@@ -6,12 +6,14 @@ export type RuleId
     | 'stale-comments'
     | 'commented-code'
     | 'debug-artifacts'
-    | 'suppressed-type-errors';
+    | 'suppressed-type-errors'
+    | 'focused-tests';
 
 export interface Finding {
   rule: RuleId;
   line: string;
   degraded?: boolean;
+  advisory?: boolean;
 }
 
 export interface RuleMeta {
@@ -23,6 +25,7 @@ export interface RuleMeta {
 export interface RulePolicy {
   blocking: RuleId[];
   notes: RuleId[];
+  hints: RuleId[];
   degradeAfter: number;
   resetAfter: number;
 }
@@ -31,6 +34,7 @@ export interface CheckContext {
   lines: string[];
   language: string;
   addedIndices?: readonly number[];
+  testFile?: boolean;
 }
 
 export const RULES: Record<RuleId, RuleMeta> = {
@@ -73,6 +77,11 @@ export const RULES: Record<RuleId, RuleMeta> = {
     number: 19,
     name: 'Suppressed type errors',
     fix: 'fix the type error or use @ts-expect-error with a reason; remove @ts-ignore and @ts-nocheck',
+  },
+  'focused-tests': {
+    number: 19,
+    name: 'Focused tests',
+    fix: 'remove .only or the focused test call so the whole suite runs',
   },
 };
 

@@ -6,6 +6,7 @@ import {
 } from '@/rules/detectors/comments.js';
 import { detectDebugArtifacts } from '@/rules/detectors/debug-artifacts.js';
 import { detectExplicitAny } from '@/rules/detectors/explicit-any.js';
+import { detectFocusedTests } from '@/rules/detectors/focused-tests.js';
 import { detectSuppressedTypeErrors } from '@/rules/detectors/suppressed-type-errors.js';
 import { detectSwallowedErrors } from '@/rules/detectors/swallowed-errors.js';
 import type { CheckContext, Finding } from '@/rules/types.js';
@@ -21,6 +22,7 @@ const DETECTORS: readonly Detector[] = [
   detectCommentedCode,
   detectDebugArtifacts,
   detectSuppressedTypeErrors,
+  detectFocusedTests,
 ];
 
 export function collectFindings(context: CheckContext): Finding[] {

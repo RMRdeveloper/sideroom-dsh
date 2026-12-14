@@ -10,14 +10,16 @@ metadata:
 
 # Sideroom guidelines
 
-Load this contract before the first `write` or `edit` of a run. It is what unlocks the
+Load this contract before the first `write` or `edit` of a gated source file. It is what unlocks the
 mutation tools.
 
 Call `sideroom_guidelines` with the target file's `path` (or `paths` for several files):
 it returns this contract, the matching language guide, and any project-local extension
 under `.dsh/sideroom/`. Only `sideroom_guidelines` unlocks mutations in DeepSeek Harness;
 reading the packaged files directly does not. Load each additional target language before
-editing it, and reload on a new turn or after compaction.
+editing it; loaded guides stay active for the session and only need reloading after
+compaction, a clear, or a new session. Documentation and configuration files (Markdown,
+JSON, YAML, text) need no guide.
 
 ## Operating rules
 

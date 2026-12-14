@@ -1,4 +1,5 @@
 import type { RuleId } from '@/rules/types.js';
+import { isSourcePath, isTestPath } from '@/source-path.js';
 
 export interface RuleCounter {
   blocks: number;
@@ -10,10 +11,18 @@ export interface OpenNotesEntry {
   rules: RuleId[];
 }
 
+export interface ReviewMutation {
+  path: string;
+  addedLines: number;
+}
+
 export interface PendingReview {
   cwd: string;
   cwds: string[];
   files: string[];
+  sourceFiles: string[];
+  mutatedTest: boolean;
+  addedSourceLines: number;
   degradedRules: RuleId[];
   openNotes: OpenNotesEntry[];
 }
@@ -31,6 +40,9 @@ export interface RunRecord {
   reviewCwd: string | null;
   reviewCwds: Set<string>;
   changedFiles: Set<string>;
+  sourceFiles: Set<string>;
+  mutatedTest: boolean;
+  addedSourceLines: number;
   degradedRules: Set<RuleId>;
   openNotes: Map<string, Set<RuleId>>;
   breakers: Map<string, RuleCounter>;
@@ -40,6 +52,7 @@ export interface ArmReviewInput {
   agentId: string;
   cwd: string;
   files?: readonly string[];
+  mutations?: readonly ReviewMutation[];
 }
 
 export interface RecordOpenNotesInput {
@@ -58,13 +71,14 @@ export interface RunStore {
   recordOpenNotes(input: RecordOpenNotesInput): void;
   clearOpenNotes(agentId: string, target: string): void;
   pendingReview(agentId: string, maxPassesOverride?: number): PendingReview | null;
+  clearPendingReview(agentId: string): void;
   markReviewSent(agentId: string): void;
   breaker(agentId: string, rule: string): RuleCounter;
   forgetAgent(agentId: string): void;
 }
 
 export function createRunStore({
-  guidelinesTtlTurns = 1,
+  guidelinesTtlTurns = 0,
   reviewMaxPasses = 1,
 }: RunStoreOptions = {}): RunStore {
   const runs = new Map<string, RunRecord>();
@@ -80,6 +94,9 @@ export function createRunStore({
         reviewCwd: null,
         reviewCwds: new Set(),
         changedFiles: new Set(),
+        sourceFiles: new Set(),
+        mutatedTest: false,
+        addedSourceLines: 0,
         degradedRules: new Set(),
         openNotes: new Map(),
         breakers: new Map(),
@@ -89,24 +106,33 @@ export function createRunStore({
     return run;
   }
 
+  function resetPendingState(run: RunRecord): void {
+    run.reviewArmed = false;
+    run.reviewCwd = null;
+    run.reviewCwds.clear();
+    run.changedFiles.clear();
+    run.sourceFiles.clear();
+    run.mutatedTest = false;
+    run.addedSourceLines = 0;
+    run.degradedRules.clear();
+    run.openNotes.clear();
+  }
+
   function beginTurn(agentId: string, turn: number): void {
     const run = runFor(agentId);
     if (run.turn === turn) {
       return;
     }
     run.turn = turn;
-    for (const [slot, loadedAt] of run.loaded) {
-      if (loadedAt < 0 || turn < loadedAt || turn - loadedAt >= guidelinesTtlTurns) {
-        run.loaded.delete(slot);
+    if (guidelinesTtlTurns > 0) {
+      for (const [slot, loadedAt] of run.loaded) {
+        if (loadedAt < 0 || turn < loadedAt || turn - loadedAt >= guidelinesTtlTurns) {
+          run.loaded.delete(slot);
+        }
       }
     }
-    run.reviewArmed = false;
+    resetPendingState(run);
     run.reviewPasses = 0;
-    run.reviewCwd = null;
-    run.reviewCwds.clear();
-    run.changedFiles.clear();
-    run.degradedRules.clear();
-    run.openNotes.clear();
     run.breakers.clear();
   }
 
@@ -126,19 +152,50 @@ export function createRunStore({
     }
   }
 
-  function armReview({ agentId, cwd, files = [] }: ArmReviewInput): void {
+  function armReview({
+    agentId,
+    cwd,
+    files = [],
+    mutations,
+  }: ArmReviewInput): void {
     const run = runFor(agentId);
     if (run.reviewPasses >= reviewMaxPasses) {
+      return;
+    }
+    const entries: readonly ReviewMutation[]
+      = mutations ?? files.map((path) => ({ path, addedLines: 0 }));
+    if (entries.length === 0) {
+      run.reviewArmed = true;
+      run.reviewCwd = cwd;
+      run.reviewCwds.add(cwd);
+      return;
+    }
+    let touchedCode = false;
+    for (const entry of entries) {
+      const path = entry.path.trim();
+      if (path === '') {
+        continue;
+      }
+      if (isTestPath(path)) {
+        touchedCode = true;
+        run.mutatedTest = true;
+        run.changedFiles.add(path);
+        continue;
+      }
+      if (!isSourcePath(path)) {
+        continue;
+      }
+      touchedCode = true;
+      run.changedFiles.add(path);
+      run.sourceFiles.add(path);
+      run.addedSourceLines += Math.max(0, entry.addedLines);
+    }
+    if (!touchedCode) {
       return;
     }
     run.reviewArmed = true;
     run.reviewCwd = cwd;
     run.reviewCwds.add(cwd);
-    for (const file of files) {
-      if (file !== '') {
-        run.changedFiles.add(file);
-      }
-    }
   }
 
   function markDegraded(agentId: string, rule: RuleId): void {
@@ -191,20 +248,25 @@ export function createRunStore({
       cwd: run.reviewCwd,
       cwds: [...run.reviewCwds],
       files: [...run.changedFiles],
+      sourceFiles: [...run.sourceFiles],
+      mutatedTest: run.mutatedTest,
+      addedSourceLines: run.addedSourceLines,
       degradedRules: [...run.degradedRules],
       openNotes,
     };
   }
 
+  function clearPendingReview(agentId: string): void {
+    const run = runs.get(agentId);
+    if (run !== undefined) {
+      resetPendingState(run);
+    }
+  }
+
   function markReviewSent(agentId: string): void {
     const run = runFor(agentId);
-    run.reviewArmed = false;
+    resetPendingState(run);
     run.reviewPasses += 1;
-    run.reviewCwd = null;
-    run.reviewCwds.clear();
-    run.changedFiles.clear();
-    run.degradedRules.clear();
-    run.openNotes.clear();
   }
 
   function breaker(agentId: string, rule: string): RuleCounter {
@@ -231,6 +293,7 @@ export function createRunStore({
     recordOpenNotes,
     clearOpenNotes,
     pendingReview,
+    clearPendingReview,
     markReviewSent,
     breaker,
     forgetAgent,

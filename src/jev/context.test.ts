@@ -4,9 +4,7 @@ import {
   companionTestPaths,
   createRelatedSource,
   isSensitivePath,
-  modulePath,
-  parseTsconfigAliases,
-  references,
+  testedSourcePaths,
   type FsEntryLike,
   type FsTargetLike,
   type RelatedFileSystem,
@@ -179,34 +177,17 @@ test('a missing file system reports partial context', async () => {
   );
 });
 
-test('references read relative imports for source languages', () => {
-  assert.deepEqual(
-    [...references({
-      path: 'src/app.ts',
-      body: 'import x from \'./util\';\nimport \'./side-effect\';\nconst y = require(\'./legacy\');',
-    })],
-    ['src/util', 'src/side-effect', 'src/legacy'],
-  );
-  assert.deepEqual([...references({ path: 'README.md', body: 'import x from \'./util\';' })], []);
-  assert.deepEqual(
-    [...references({ path: 'pkg/mod.py', body: 'from .util import x\n' })],
-    ['pkg/util'],
-  );
-});
-
-test('the module path drops the extension and the index file', () => {
-  assert.equal(modulePath('src/app.ts'), 'src/app');
-  assert.equal(modulePath('src/lib/index.ts'), 'src/lib');
-  assert.equal(modulePath('src/README'), 'src/README');
-});
-
-test('companion test paths cover the sibling conventions', () => {
-  assert.deepEqual(companionTestPaths('src/app.ts'), [
+test('companion test paths cover sibling and nearby test directory conventions', () => {
+  const candidates = companionTestPaths('src/app.ts');
+  assert.deepEqual(candidates.slice(0, 4), [
     'src/app.test.ts',
     'src/app.spec.ts',
     'src/app_test.ts',
     'src/test_app.ts',
   ]);
+  assert.ok(candidates.includes('src/__tests__/app.test.ts'));
+  assert.ok(candidates.includes('src/tests/app.test.ts'));
+  assert.ok(candidates.includes('src/test/app.test.ts'));
   assert.deepEqual(companionTestPaths('Makefile'), []);
 });
 
@@ -413,13 +394,6 @@ test('a non-absent file system error is rethrown', async () => {
   );
 });
 
-test('a relative python import with a parent step resolves', () => {
-  assert.deepEqual(
-    [...references({ path: 'pkg/sub/mod.py', body: 'from ..pkg import x\n' })],
-    ['pkg/pkg'],
-  );
-});
-
 test('a matching consumer stops at the remaining slot', async () => {
   const files = {
     'src/app.ts': 'export const total = 1;\n',
@@ -534,25 +508,6 @@ test('an aborted signal stops related source collection', async () => {
   assert.deepEqual(collected, { files: [], partial: true });
 });
 
-test('parseTsconfigAliases parses JSONC paths and baseUrl safely', () => {
-  const raw = `{
-    // path aliases
-    "compilerOptions": {
-      "baseUrl": ".",
-      "paths": {
-        "@/*": ["src/*"],
-        "@/index.js": ["index.ts"],
-      },
-    },
-  }`;
-  assert.deepEqual(parseTsconfigAliases(raw), [
-    { prefix: '@/', suffix: '', wildcard: true, targets: ['src/*'] },
-    { prefix: '@/index.js', suffix: '', wildcard: false, targets: ['index.ts'] },
-  ]);
-  assert.throws(() => parseTsconfigAliases('not json'), /invalid tsconfig/);
-  assert.deepEqual(parseTsconfigAliases('{}'), []);
-});
-
 test('aliased imports and consumers resolve through tsconfig paths', async () => {
   const files = {
     'tsconfig.json': JSON.stringify({
@@ -576,70 +531,6 @@ test('aliased imports and consumers resolve through tsconfig paths', async () =>
       ['src/util.ts', 'imported'],
       ['src/consumer.ts', 'consumer'],
     ],
-  );
-});
-
-test('parseTsconfigAliases handles block comments, escapes, baseUrl, and malformed structures', () => {
-  const withComments = `{
-    /* leading block comment */
-    "compilerOptions": {
-      "baseUrl": "  packages/app  ",
-      "paths": {
-        "@/*": ["src/*", "", "   ", 123],
-        "@app": ["entry/main.ts"],
-        "@/*.js": ["src/*.ts"],
-        "@/*/*": ["ignored/*/*"],
-        "@empty": ["   "],
-        "@bad": "not-an-array",
-        "desc": ["http://example.com/\\"quoted\\""],
-      },
-    },
-  }`;
-  const aliases = parseTsconfigAliases(withComments);
-  assert.deepEqual(aliases, [
-    { prefix: '@/', suffix: '', wildcard: true, targets: ['packages/app/src/*'] },
-    { prefix: '@app', suffix: '', wildcard: false, targets: ['packages/app/entry/main.ts'] },
-    { prefix: '@/', suffix: '.js', wildcard: true, targets: ['packages/app/src/*.ts'] },
-    { prefix: 'desc', suffix: '', wildcard: false, targets: ['packages/app/http:/example.com/"quoted"'] },
-  ]);
-
-  assert.deepEqual(parseTsconfigAliases('null'), []);
-  assert.deepEqual(parseTsconfigAliases('[]'), []);
-  assert.deepEqual(parseTsconfigAliases('123'), []);
-  assert.deepEqual(parseTsconfigAliases('{"compilerOptions": null}'), []);
-  assert.deepEqual(parseTsconfigAliases('{"compilerOptions": []}'), []);
-  assert.deepEqual(parseTsconfigAliases('{"compilerOptions": {"paths": null}}'), []);
-  assert.deepEqual(parseTsconfigAliases('{"compilerOptions": {"paths": []}}'), []);
-  assert.deepEqual(
-    parseTsconfigAliases('{"compilerOptions": {"baseUrl": "   ", "paths": {"@/*": ["src/*"]}}}'),
-    [{ prefix: '@/', suffix: '', wildcard: true, targets: ['src/*'] }],
-  );
-});
-
-test('references resolves exact aliases, suffix wildcards, and rejects non-matching specifiers', () => {
-  const aliases = [
-    { prefix: '@app', suffix: '', wildcard: false, targets: ['src/app.ts'] },
-    { prefix: '@/', suffix: '.js', wildcard: true, targets: ['src/*.ts'] },
-  ];
-  const body = [
-    'import a from "@app";',
-    'import b from "@app/other";',
-    'import c from "@/util.js";',
-    'import d from "@/util.css";',
-    'import e from "@/.js";',
-    'import f from "@/";',
-  ].join('\n');
-  assert.deepEqual(
-    references({ path: 'src/entry.ts', body, aliases }),
-    new Set(['src/app', 'src/util', 'src/.ts']),
-  );
-  assert.deepEqual(
-    references({ path: 'src/entry.ts', body: 'import a from "@app";', aliases: [] }),
-    new Set(),
-  );
-  assert.deepEqual(
-    references({ path: 'src/entry.ts', body: 'import a from "@app";' }),
-    new Set(),
   );
 });
 
@@ -770,4 +661,58 @@ test('absent fs error codes skip silently while oversized UTF-8 body marks parti
 
   assert.equal(isSensitivePath('./../src/app.ts'), false);
   assert.equal(isSensitivePath('src/.secret/app.ts'), true);
+});
+
+test('companionTestPaths lists every sibling and nearby test convention', () => {
+  assert.deepEqual(companionTestPaths('src/app.ts'), [
+    'src/app.test.ts',
+    'src/app.spec.ts',
+    'src/app_test.ts',
+    'src/test_app.ts',
+    'src/__tests__/app.test.ts',
+    'src/__tests__/app.spec.ts',
+    'src/__tests__/app_test.ts',
+    'src/__tests__/test_app.ts',
+    'src/tests/app.test.ts',
+    'src/tests/app.spec.ts',
+    'src/tests/app_test.ts',
+    'src/tests/test_app.ts',
+    'src/test/app.test.ts',
+    'src/test/app.spec.ts',
+    'src/test/app_test.ts',
+    'src/test/test_app.ts',
+  ]);
+  assert.deepEqual(companionTestPaths('src/README'), []);
+});
+
+test('companionTestPaths adds the java Test suffix only for .java files', () => {
+  const java = companionTestPaths('src/main/Order.java');
+  assert.equal(java.length, 20);
+  assert.equal(java[4], 'src/main/OrderTest.java');
+  assert.equal(java.includes('src/main/__tests__/OrderTest.java'), true);
+  assert.equal(companionTestPaths('src/main/Order.ts').includes('src/main/OrderTest.ts'), false);
+});
+
+test('testedSourcePaths maps a test file back to its source', () => {
+  assert.deepEqual(testedSourcePaths('src/app.test.ts'), ['src/app.ts']);
+  assert.deepEqual(testedSourcePaths('src/app.spec.tsx'), ['src/app.tsx']);
+  assert.deepEqual(testedSourcePaths('src/app_test.py'), ['src/app.py']);
+  assert.deepEqual(testedSourcePaths('pkg/test_auth.py'), ['pkg/auth.py']);
+  assert.deepEqual(
+    testedSourcePaths('src/main/OrderTest.java'),
+    ['src/main/Order.java'],
+  );
+  assert.deepEqual(testedSourcePaths('src/__tests__/app.test.ts'), [
+    'src/__tests__/app.ts',
+    'src/app.ts',
+  ]);
+  assert.deepEqual(testedSourcePaths('tests/app.spec.js'), [
+    'tests/app.js',
+    'app.js',
+  ]);
+  assert.deepEqual(testedSourcePaths('src/app.ts'), []);
+  assert.deepEqual(testedSourcePaths('src/app'), []);
+  assert.deepEqual(testedSourcePaths('src/test_.py'), []);
+  assert.deepEqual(testedSourcePaths('src/main/Test.java'), []);
+  assert.deepEqual(testedSourcePaths('src/main/OrderTest.ts'), []);
 });

@@ -1,6 +1,6 @@
 ---
 name: sideroom-review
-description: "Audit a diff, commit range, or pull request against Sideroom's coding rules, module seams, contract compatibility, and test coverage."
+description: "Read-only audit of a diff, commit range, or pull request against Sideroom's coding rules, module seams, contract compatibility, and test coverage."
 whenToUse: Use when asked to review a diff, branch, PR, or set of recent changes for correctness, maintainability, design seams, or missing tests. Do not use to implement edits directly without being asked or to plan an open feature from scratch (use sideroom-grill).
 license: MIT
 metadata:

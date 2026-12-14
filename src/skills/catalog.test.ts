@@ -34,7 +34,6 @@ test('the packaged catalog exposes every sideroom skill', () => {
     'sideroom-grill',
     'sideroom-guidelines',
     'sideroom-improve-architecture',
-    'sideroom-persona',
     'sideroom-review',
     'sideroom-test-design',
     'sideroom-user-stories',
@@ -142,7 +141,7 @@ test('a skill file that cannot be read fails with the path', async () => {
     });
     assert.throws(
       () => createSkillCatalog(root),
-      /cannot read skill file/,
+      /cannot read .*SKILL\.md/,
     );
   } finally {
     await rm(root, { recursive: true, force: true });

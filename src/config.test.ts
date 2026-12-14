@@ -12,23 +12,31 @@ test('an absent config resolves to the shipped defaults', () => {
 
 test('every default value is the expected one', () => {
   assert.deepEqual(DEFAULTS, {
-    guidelines: { enabled: true, gateUnrecognized: false, ttlTurns: 1 },
+    guidelines: { enabled: true, gateUnrecognized: false, ttlTurns: 0 },
     rules: {
       enabled: true,
       blocking: ['braced-conditionals', 'explicit-any', 'swallowed-errors'],
       notes: [
-        'clear-names',
         'stale-comments',
         'commented-code',
         'debug-artifacts',
         'suppressed-type-errors',
+        'focused-tests',
       ],
+      hints: ['clear-names'],
       degradeAfter: 3,
       resetAfter: 5,
     },
-    review: { enabled: true, maxPasses: 2, skipWhenVerified: false, subagents: 'once' },
-    prompt: { contract: true, explain: true },
-    checks: { enabled: true },
+    review: {
+      enabled: true,
+      maxPasses: 2,
+      skipWhenVerified: true,
+      nonTrivialSourceLines: 15,
+      unreviewedDiffLines: 80,
+      unreviewedDiffFiles: 3,
+      subagents: 'once',
+    },
+    prompt: { contract: true, explain: true, persona: true },
     skills: {
       enabled: true,
       packaged: true,
@@ -50,6 +58,8 @@ test('every default value is the expected one', () => {
       scanForConsumers: false,
       reviewPlans: true,
       reviewWorkflows: true,
+      reviewQuestions: false,
+      concurrency: 2,
       calibrate: false,
     },
   });
@@ -72,19 +82,27 @@ test('every section can be replaced', () => {
       enabled: false,
       blocking: ['clear-names'],
       notes: ['debug-artifacts'],
+      hints: ['stale-comments'],
       degradeAfter: 0,
       resetAfter: 1,
     },
-    review: { enabled: false, maxPasses: 1, skipWhenVerified: true, subagents: 'off' },
-    prompt: { contract: false, explain: false },
-    checks: { enabled: false },
+    review: {
+      enabled: false,
+      maxPasses: 1,
+      skipWhenVerified: false,
+      nonTrivialSourceLines: 25,
+      unreviewedDiffLines: 120,
+      unreviewedDiffFiles: 5,
+      subagents: 'off',
+    },
+    prompt: { contract: false, explain: false, persona: false },
     skills: {
       enabled: false,
       packaged: false,
       monorepo: false,
       maxDepth: 0,
       include: ['sideroom-grill'],
-      exclude: ['sideroom-persona'],
+      exclude: ['sideroom-debug'],
     },
     jev: {
       enabled: false,
@@ -99,6 +117,8 @@ test('every section can be replaced', () => {
       scanForConsumers: true,
       reviewPlans: false,
       reviewWorkflows: false,
+      reviewQuestions: true,
+      concurrency: 4,
       calibrate: true,
     },
   });
@@ -108,19 +128,27 @@ test('every section can be replaced', () => {
       enabled: false,
       blocking: ['clear-names'],
       notes: ['debug-artifacts'],
+      hints: ['stale-comments'],
       degradeAfter: 0,
       resetAfter: 1,
     },
-    review: { enabled: false, maxPasses: 1, skipWhenVerified: true, subagents: 'off' },
-    prompt: { contract: false, explain: false },
-    checks: { enabled: false },
+    review: {
+      enabled: false,
+      maxPasses: 1,
+      skipWhenVerified: false,
+      nonTrivialSourceLines: 25,
+      unreviewedDiffLines: 120,
+      unreviewedDiffFiles: 5,
+      subagents: 'off',
+    },
+    prompt: { contract: false, explain: false, persona: false },
     skills: {
       enabled: false,
       packaged: false,
       monorepo: false,
       maxDepth: 0,
       include: ['sideroom-grill'],
-      exclude: ['sideroom-persona'],
+      exclude: ['sideroom-debug'],
     },
     jev: {
       enabled: false,
@@ -135,6 +163,8 @@ test('every section can be replaced', () => {
       scanForConsumers: true,
       reviewPlans: false,
       reviewWorkflows: false,
+      reviewQuestions: true,
+      concurrency: 4,
       calibrate: true,
     },
   });
@@ -209,7 +239,6 @@ test('a section that is not an object fails fast', () => {
     'rules',
     'review',
     'prompt',
-    'checks',
     'skills',
   ]) {
     assert.throws(
@@ -337,6 +366,8 @@ test('the Jev section stays off until it is enabled', () => {
       scanForConsumers: true,
       reviewPlans: false,
       reviewWorkflows: false,
+      reviewQuestions: true,
+      concurrency: 3,
       calibrate: true,
     },
   }).settings.jev;
@@ -353,6 +384,8 @@ test('the Jev section stays off until it is enabled', () => {
     scanForConsumers: true,
     reviewPlans: false,
     reviewWorkflows: false,
+    reviewQuestions: true,
+    concurrency: 3,
     calibrate: true,
   });
 });
@@ -475,10 +508,14 @@ test('the exported Standard Schema Config validates candidate configs', () => {
   assert.match(invalid.issues?.[0]?.message ?? '', /config\.jev\.cutoff/);
 });
 
-test('turn-lifecycle settings validate positive integers and booleans', () => {
+test('turn-lifecycle and Jev concurrency settings validate bounds and booleans', () => {
+  assert.equal(
+    normalizeConfig({ guidelines: { ttlTurns: 0 } }).settings.guidelines.ttlTurns,
+    0,
+  );
   assert.throws(
-    () => normalizeConfig({ guidelines: { ttlTurns: 0 } }),
-    /config\.guidelines\.ttlTurns must be a positive integer/,
+    () => normalizeConfig({ guidelines: { ttlTurns: -1 } }),
+    /config\.guidelines\.ttlTurns must be a non-negative integer/,
   );
   assert.throws(
     () => normalizeConfig({ review: { maxPasses: 0 } }),
@@ -496,8 +533,66 @@ test('turn-lifecycle settings validate positive integers and booleans', () => {
     () => normalizeConfig({ review: { subagents: 1 } }),
     /config\.review\.subagents must be one of: off, once, inherit/,
   );
+  assert.throws(
+    () => normalizeConfig({ jev: { concurrency: 0 } }),
+    /config\.jev\.concurrency must be an integer between 1 and 4/,
+  );
+  assert.throws(
+    () => normalizeConfig({ jev: { concurrency: 5 } }),
+    /config\.jev\.concurrency must be an integer between 1 and 4/,
+  );
   assert.equal(
     normalizeConfig({ review: { subagents: 'inherit' } }).settings.review.subagents,
     'inherit',
   );
+});
+
+test('every documented key is accepted without an unknown-key warning', () => {
+  const { warnings } = normalizeConfig({
+    guidelines: { enabled: true, gateUnrecognized: false, ttlTurns: 0 },
+    rules: {
+      enabled: true,
+      blocking: [],
+      notes: [],
+      hints: [],
+      degradeAfter: 1,
+      resetAfter: 1,
+    },
+    review: {
+      enabled: true,
+      maxPasses: 1,
+      skipWhenVerified: true,
+      nonTrivialSourceLines: 1,
+      unreviewedDiffLines: 1,
+      unreviewedDiffFiles: 1,
+      subagents: 'off',
+    },
+    prompt: { contract: true, explain: true, persona: true },
+    skills: {
+      enabled: true,
+      packaged: true,
+      monorepo: true,
+      maxDepth: 1,
+      include: [],
+      exclude: [],
+    },
+    jev: {
+      enabled: true,
+      keyEnv: 'TYPESAFE_API_KEY',
+      endpoint: 'https://api.example.test/v1/systemone',
+      model: 'jev-latest',
+      cutoff: 0.5,
+      gate: 0.5,
+      maxNotes: 1,
+      timeoutMs: 1,
+      maxRelatedFiles: 1,
+      scanForConsumers: true,
+      reviewPlans: true,
+      reviewWorkflows: true,
+      reviewQuestions: true,
+      concurrency: 1,
+      calibrate: true,
+    },
+  });
+  assert.deepEqual(warnings, []);
 });

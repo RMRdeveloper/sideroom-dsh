@@ -15,6 +15,7 @@ export interface JevState {
   calls: number;
   turns: Map<string, number>;
   noted: Map<string, Set<string>>;
+  reviewed: Map<string, Set<string>>;
   notes: Map<string, JevNote[]>;
 }
 
@@ -28,6 +29,7 @@ export function createJevState(): JevState {
     calls: 0,
     turns: new Map(),
     noted: new Map(),
+    reviewed: new Map(),
     notes: new Map(),
   };
 }
@@ -43,6 +45,7 @@ export function beginTurn(
   state.turns.set(agentId, turn);
   state.rateLimitedThisTurn = false;
   state.noted.set(agentId, new Set());
+  state.reviewed.set(agentId, new Set());
   state.notes.set(agentId, []);
 }
 
@@ -136,19 +139,55 @@ export function rememberNote(
   return true;
 }
 
+export function markReviewed(
+  state: JevState,
+  agentId: string,
+  path: string,
+): void {
+  let reviewed = state.reviewed.get(agentId);
+  if (reviewed === undefined) {
+    reviewed = new Set<string>();
+    state.reviewed.set(agentId, reviewed);
+  }
+  reviewed.add(path);
+}
+
+export function clearReviewed(
+  state: JevState,
+  agentId: string,
+  path: string,
+): void {
+  state.reviewed.get(agentId)?.delete(path);
+}
+
+export function hasReviewedPath(
+  state: JevState,
+  agentId: string,
+  path: string,
+): boolean {
+  return state.reviewed.get(agentId)?.has(path) === true;
+}
+
 export function clearNotesForPath(
   state: JevState,
   agentId: string,
   path: string,
 ): void {
   const notes = state.notes.get(agentId);
-  if (notes !== undefined) {
-    state.notes.set(
-      agentId,
-      notes.filter((note) => note.path !== path),
-    );
-  }
   const noted = state.noted.get(agentId);
+  if (notes !== undefined) {
+    const kept: JevNote[] = [];
+    for (const note of notes) {
+      const dependsOnPath
+        = note.path === path || note.dependencies?.includes(path) === true;
+      if (dependsOnPath) {
+        noted?.delete(findingKey(note.path, note.ruleId));
+        continue;
+      }
+      kept.push(note);
+    }
+    state.notes.set(agentId, kept);
+  }
   if (noted !== undefined) {
     const prefix = `${path}#`;
     for (const key of noted) {
@@ -162,6 +201,7 @@ export function clearNotesForPath(
 export function forgetAgent(state: JevState, agentId: string): void {
   state.turns.delete(agentId);
   state.noted.delete(agentId);
+  state.reviewed.delete(agentId);
   state.notes.delete(agentId);
 }
 
@@ -181,5 +221,6 @@ export function clearSession(state: JevState): void {
   state.calls = 0;
   state.turns.clear();
   state.noted.clear();
+  state.reviewed.clear();
   state.notes.clear();
 }

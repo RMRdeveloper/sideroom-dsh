@@ -3,55 +3,55 @@ import { test } from 'node:test';
 import {
   CONTRACT_SECTION_ORDER,
   EXPLAIN_SECTION_ORDER,
+  PERSONA_HEADING,
+  PERSONA_SECTION_ORDER,
   promptSections,
 } from '@/prompt.js';
 
-const CONTRACT = `## Sideroom quality gate
-
-Before the first \`write\` or \`edit\` in a run, call \`sideroom_guidelines\` with the target file path.
-It returns the 20 canonical coding rules plus the guide for that language, and it is what unlocks
-mutations: \`write\`/\`edit\` are denied until the matching guide is loaded in the current run.
-
-After you change code, re-read the changed lines against the loaded guide — guard clauses, fail
-fast, explicit errors, immutability, decomposition — and run the project formatter, linter, type
-checks, and tests before you call the work done. Report the exact commands you ran.`;
-
-const EXPLAIN = `## Explaining the work
-
-After meaningful work, once the review and the checks are done, you may close your final response
-with one short invitation to explain the changes or how to test them. Skip it for trivial work, when
-you already explained, or when the user asked for no follow-up. Clarify the scope only when it is
-genuinely unclear; otherwise explain directly.`;
-
-test('both prompt sections are registered in order', () => {
-  const sections = promptSections({ contract: true, explain: true });
+test('all three prompt sections are registered in order', () => {
+  const sections = promptSections({
+    contract: true,
+    explain: true,
+    persona: true,
+  });
   assert.deepEqual(
     sections.map((section) => [section.name, section.order]),
     [
       ['sideroom.contract', CONTRACT_SECTION_ORDER],
       ['sideroom.explain', EXPLAIN_SECTION_ORDER],
+      ['sideroom.persona', PERSONA_SECTION_ORDER],
     ],
   );
   assert.equal(CONTRACT_SECTION_ORDER, 9500);
   assert.equal(EXPLAIN_SECTION_ORDER, 9501);
-  assert.equal(sections[0].text, CONTRACT);
-  assert.equal(sections[1].text, EXPLAIN);
-  assert.equal(sections[0].interpolate, false);
-  assert.equal(sections[1].interpolate, false);
+  assert.equal(PERSONA_SECTION_ORDER, 9502);
+  assert.match(sections[0].text, /Reuse loaded\nguides across the session/);
+  assert.match(sections[0].text, /Documentation and configuration files/);
+  assert.match(sections[1].text, /^## Explaining the work/);
+  assert.ok(sections[2].text.startsWith(PERSONA_HEADING));
+  for (const section of sections) {
+    assert.equal(section.interpolate, false);
+  }
 });
 
-test('a disabled prompt section is not registered', () => {
-  const explainOnly = promptSections({ contract: false, explain: true });
+test('disabled prompt sections are omitted independently', () => {
+  const explainOnly = promptSections({
+    contract: false,
+    explain: true,
+    persona: false,
+  });
   assert.deepEqual(
     explainOnly.map((section) => section.name),
     ['sideroom.explain'],
   );
-  assert.equal(explainOnly[0].text, EXPLAIN);
-  assert.deepEqual(promptSections({ contract: false, explain: false }), []);
   assert.deepEqual(
-    promptSections({ contract: true, explain: false }).map(
+    promptSections({ contract: false, explain: false, persona: false }),
+    [],
+  );
+  assert.deepEqual(
+    promptSections({ contract: true, explain: false, persona: true }).map(
       (section) => section.name,
     ),
-    ['sideroom.contract'],
+    ['sideroom.contract', 'sideroom.persona'],
   );
 });

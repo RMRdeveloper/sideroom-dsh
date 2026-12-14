@@ -1,5 +1,5 @@
-import { TEST_PATH_PATTERN } from '@/jev/patterns.js';
 import { GENERAL_LANGUAGE, languageOfPath } from '@/languages.js';
+import { isTestPath } from '@/source-path.js';
 import {
   GATE_RULE_ID,
   JEV_GATE_QUESTION,
@@ -71,15 +71,15 @@ export interface JevQuestionnaireState {
   questions: JevQuestionnaireQuestion[];
 }
 
-export interface JevTodoCheck {
-  command: string | null;
-  status: string;
-}
+export type JevChangedFileEvidence = Pick<JevFileState, 'file' | 'change'>;
 
 export interface JevTodoState {
-  kind: 'todo';
+  kind: 'completion';
   items: string[];
-  check: JevTodoCheck;
+  evidence: {
+    files: JevChangedFileEvidence[];
+    partial: boolean;
+  };
 }
 
 export interface JevRequestBody {
@@ -98,6 +98,7 @@ export interface JevNote {
   ruleId: string;
   probability: number;
   model: string | undefined;
+  dependencies?: readonly string[];
 }
 
 export interface JevNoulAnswer {
@@ -107,10 +108,6 @@ export interface JevNoulAnswer {
 export interface JevResponseEnvelope {
   model: string | undefined;
   answers: Readonly<Record<string, JevNoulAnswer>> | undefined;
-}
-
-export function isTestPath(path: string): boolean {
-  return TEST_PATH_PATTERN.test(path);
 }
 
 export function isReviewablePath(path: string): boolean {
@@ -298,16 +295,19 @@ export function formatFindingNote({
   path,
   finding,
   model,
+  dependencies,
 }: {
   path: string;
   finding: JevFinding;
   model: string | undefined;
+  dependencies?: readonly string[];
 }): JevNote {
   return {
     path,
     ruleId: finding.ruleId,
     probability: finding.probability,
     model,
+    ...(dependencies === undefined ? {} : { dependencies }),
   };
 }
 
