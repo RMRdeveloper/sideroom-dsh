@@ -5,7 +5,7 @@ import type {
   SkillRegistration,
 } from '@deepseek-ai/dsh-skill';
 import type { AssembleContext } from '@deepseek-ai/dsh-system-prompt';
-import type { ToolStep } from '@deepseek-ai/dsh-tools';
+import type { ToolDefinition, ToolStep } from '@deepseek-ai/dsh-tools';
 import {
   APPLY_PATCH_TOOL,
   EDIT_TOOL,
@@ -50,23 +50,22 @@ export interface CommandsService {
   register(definition: JevCommandDefinition): () => void;
 }
 
-interface ToolDefinitionLike {
-  readonly name: string;
-}
-
 interface ToolLookupService {
   get?(
     name: string,
     scope?: unknown,
     toolSet?: unknown,
-  ): ToolDefinitionLike | undefined;
+  ): ToolDefinition | undefined;
 }
 
-interface MutationVisibilityInput {
+interface RegistryVisibilityInput {
   ctx: Context;
   scope?: unknown;
-  toolStep?: ToolStep;
   toolSet?: unknown;
+}
+
+interface MutationVisibilityInput extends RegistryVisibilityInput {
+  toolStep?: ToolStep;
 }
 
 export interface AdaptedPromptSection {
@@ -88,17 +87,17 @@ export function hasToolLookup(ctx: Context): boolean {
   return typeof tools?.get === 'function';
 }
 
-export function hasVisibleMutationTool({
+function stepDeclaresMutationCapability(toolStep: ToolStep): boolean {
+  return toolStep.declarations.some((definition) =>
+    MUTATION_CAPABILITY_NAMES.includes(definition.name),
+  );
+}
+
+function registryExposesMutationCapability({
   ctx,
   scope,
-  toolStep,
   toolSet,
-}: MutationVisibilityInput): boolean {
-  if (toolStep !== undefined) {
-    return toolStep.declarations.some((definition) =>
-      MUTATION_CAPABILITY_NAMES.includes(definition.name),
-    );
-  }
+}: RegistryVisibilityInput): boolean {
   const tools = ctx.tools as ToolLookupService | undefined;
   if (typeof tools?.get !== 'function') {
     return true;
@@ -106,6 +105,18 @@ export function hasVisibleMutationTool({
   return MUTATION_CAPABILITY_NAMES.some(
     (toolName) => tools.get?.(toolName, scope, toolSet) !== undefined,
   );
+}
+
+export function hasVisibleMutationCapability({
+  ctx,
+  scope,
+  toolStep,
+  toolSet,
+}: MutationVisibilityInput): boolean {
+  if (toolStep !== undefined) {
+    return stepDeclaresMutationCapability(toolStep);
+  }
+  return registryExposesMutationCapability({ ctx, scope, toolSet });
 }
 
 interface VisibleSectionInput {
@@ -123,7 +134,7 @@ function visibleSectionText({
   if (assembleContext.toolStep === undefined && legacyToolSet === undefined) {
     return text;
   }
-  const visible = hasVisibleMutationTool({
+  const visible = hasVisibleMutationCapability({
     ctx,
     scope: assembleContext.scope,
     toolStep: assembleContext.toolStep,

@@ -10,7 +10,7 @@ import {
   credentialsLookup,
   fileSystemPort,
   hasToolLookup,
-  hasVisibleMutationTool,
+  hasVisibleMutationCapability,
   isSubagent,
   warningSinkOf,
 } from '@/dsh/services.js';
@@ -41,7 +41,7 @@ test('adaptPromptSection leaves unknown sections and contract without tools.get 
   const ctxWithoutGet = fakeContext({ tools: {} });
   assert.equal(adaptPromptSection(ctxWithoutGet, CONTRACT_SECTION), CONTRACT_SECTION);
   assert.equal(hasToolLookup(ctxWithoutGet), false);
-  assert.equal(hasVisibleMutationTool({ ctx: ctxWithoutGet }), true);
+  assert.equal(hasVisibleMutationCapability({ ctx: ctxWithoutGet }), true);
 });
 
 function stepWith(...names: string[]): ToolStep {
@@ -103,8 +103,8 @@ test('adaptPromptSection hides contract section only when step toolStep omits mu
     render({ scope: 's', toolStep: stepWith('run_code') } as unknown as AssembleContext),
     CONTRACT_SECTION.text,
   );
-  assert.equal(hasVisibleMutationTool({ ctx, toolStep: stepWith('write') }), true);
-  assert.equal(hasVisibleMutationTool({ ctx, toolStep: stepWith() }), false);
+  assert.equal(hasVisibleMutationCapability({ ctx, toolStep: stepWith('write') }), true);
+  assert.equal(hasVisibleMutationCapability({ ctx, toolStep: stepWith() }), false);
 });
 
 test('adaptPromptSection falls back to the legacy toolSet filter when a step carries no toolStep', () => {
