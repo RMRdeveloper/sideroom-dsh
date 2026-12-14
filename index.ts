@@ -17,8 +17,6 @@ import {
   credentialsLookup,
   DSH_SERVICE,
   fileSystemPort,
-  hasToolLookup,
-  hasVisibleMutationTool,
   PLUGIN_NAME,
   warningSinkOf,
   type CommandsService,
@@ -95,13 +93,6 @@ export function apply(ctx: Context, config: unknown): Promise<void> {
     warn,
   });
 
-  const registerOptions = hasToolLookup(ctx)
-    ? {
-        when: ({ agent }: { agent: unknown }): boolean =>
-          hasVisibleMutationTool({ ctx, scope: agent }),
-      }
-    : undefined;
-
   ctx.effect(() => coordinator.dispose);
   ctx.effect(() =>
     ctx.tools.register(
@@ -116,7 +107,6 @@ export function apply(ctx: Context, config: unknown): Promise<void> {
             signal: exec.signal,
           }),
       }),
-      registerOptions,
     ),
   );
 

@@ -3,5 +3,10 @@ export function isMissingPathError(error: unknown): boolean {
     return false;
   }
   const code = (error as { code?: unknown }).code;
-  return code === 'ENOENT' || code === 'ENOTDIR';
+  return (
+    code === 'ENOENT'
+    || code === 'ENOTDIR'
+    || code === 'FS_NOT_FOUND'
+    || code === 'FS_NOT_DIRECTORY'
+  );
 }

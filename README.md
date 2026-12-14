@@ -96,8 +96,8 @@ from any client. The key never enters the session or the configuration file.
 
 ## Install
 
-Requires DeepSeek Harness `0.2.2-rc.1` or a later `0.2.x` release. The manifest declares
-`engines.dsh` as `>=0.2.2-rc.1 <0.3.0-0`, so the Harness refuses the bundle on a version it was not built
+Requires DeepSeek Harness `0.2.2-rc.1` or a later `0.2.x` or `0.3.x` release. The manifest declares
+`engines.dsh` as `>=0.2.2-rc.1 <0.4.0-0`, so the Harness refuses the bundle on a version it was not built
 against instead of loading it half-broken.
 
 ### From the app

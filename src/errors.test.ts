@@ -5,6 +5,8 @@ import { isMissingPathError } from '@/errors.js';
 test('missing path codes are recognised', () => {
   assert.equal(isMissingPathError({ code: 'ENOENT' }), true);
   assert.equal(isMissingPathError({ code: 'ENOTDIR' }), true);
+  assert.equal(isMissingPathError({ code: 'FS_NOT_FOUND' }), true);
+  assert.equal(isMissingPathError({ code: 'FS_NOT_DIRECTORY' }), true);
 });
 
 test('other codes and errors are rejected', () => {

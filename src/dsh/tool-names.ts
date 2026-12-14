@@ -1,3 +1,4 @@
+export const RUN_CODE_TOOL = 'run_code';
 export const WRITE_TOOL = 'write';
 export const EDIT_TOOL = 'edit';
 export const APPLY_PATCH_TOOL = 'apply_patch';

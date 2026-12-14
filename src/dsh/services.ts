@@ -5,10 +5,11 @@ import type {
   SkillRegistration,
 } from '@deepseek-ai/dsh-skill';
 import type { AssembleContext } from '@deepseek-ai/dsh-system-prompt';
-import type { ResolvedToolSet } from '@deepseek-ai/dsh-tools';
+import type { ToolStep } from '@deepseek-ai/dsh-tools';
 import {
   APPLY_PATCH_TOOL,
   EDIT_TOOL,
+  RUN_CODE_TOOL,
   STR_REPLACE_EDITOR_TOOL,
   WRITE_TOOL,
 } from '@/dsh/tool-names.js';
@@ -30,12 +31,13 @@ export const DSH_SERVICE = {
   workingDirectory: 'workingDirectory',
 } as const;
 
-const MUTATION_TOOL_NAMES = [
+const MUTATION_CAPABILITY_NAMES: readonly string[] = [
   WRITE_TOOL,
   EDIT_TOOL,
   APPLY_PATCH_TOOL,
   STR_REPLACE_EDITOR_TOOL,
-] as const;
+  RUN_CODE_TOOL,
+];
 
 export interface SkillsService {
   register(skill: SkillRegistration): () => void;
@@ -48,12 +50,23 @@ export interface CommandsService {
   register(definition: JevCommandDefinition): () => void;
 }
 
+interface ToolDefinitionLike {
+  readonly name: string;
+}
+
 interface ToolLookupService {
   get?(
     name: string,
     scope?: unknown,
-    toolSet?: ResolvedToolSet,
-  ): unknown;
+    toolSet?: unknown,
+  ): ToolDefinitionLike | undefined;
+}
+
+interface MutationVisibilityInput {
+  ctx: Context;
+  scope?: unknown;
+  toolStep?: ToolStep;
+  toolSet?: unknown;
 }
 
 export interface AdaptedPromptSection {
@@ -78,17 +91,19 @@ export function hasToolLookup(ctx: Context): boolean {
 export function hasVisibleMutationTool({
   ctx,
   scope,
+  toolStep,
   toolSet,
-}: {
-  ctx: Context;
-  scope?: unknown;
-  toolSet?: ResolvedToolSet;
-}): boolean {
+}: MutationVisibilityInput): boolean {
+  if (toolStep !== undefined) {
+    return toolStep.declarations.some((definition) =>
+      MUTATION_CAPABILITY_NAMES.includes(definition.name),
+    );
+  }
   const tools = ctx.tools as ToolLookupService | undefined;
   if (typeof tools?.get !== 'function') {
     return true;
   }
-  return MUTATION_TOOL_NAMES.some(
+  return MUTATION_CAPABILITY_NAMES.some(
     (toolName) => tools.get?.(toolName, scope, toolSet) !== undefined,
   );
 }
@@ -104,14 +119,15 @@ function visibleSectionText({
   text,
   assembleContext,
 }: VisibleSectionInput): string {
-  const toolSet = (assembleContext as { toolSet?: ResolvedToolSet }).toolSet;
-  if (toolSet === undefined) {
+  const legacyToolSet = (assembleContext as { toolSet?: unknown }).toolSet;
+  if (assembleContext.toolStep === undefined && legacyToolSet === undefined) {
     return text;
   }
   const visible = hasVisibleMutationTool({
     ctx,
     scope: assembleContext.scope,
-    toolSet,
+    toolStep: assembleContext.toolStep,
+    toolSet: legacyToolSet,
   });
   return visible ? text : '';
 }

@@ -123,8 +123,17 @@ function verifyDshRange() {
     return;
   }
 
-  const accepted = ['0.2.2-rc.1', '0.2.2', '0.2.3-rc.1', '0.2.9'];
-  const rejected = ['0.1.9', '0.3.0-rc.1', '0.3.0', '1.0.0'];
+  const accepted = [
+    '0.2.2-rc.1',
+    '0.2.2',
+    '0.2.3-rc.1',
+    '0.2.9',
+    '0.3.0-rc.1',
+    '0.3.0-rc.2',
+    '0.3.0',
+    '0.3.9',
+  ];
+  const rejected = ['0.1.9', '0.2.1', '0.4.0-rc.1', '0.4.0', '1.0.0'];
   for (const version of accepted) {
     check(
       semver.satisfies(version, range, { includePrerelease: true }),

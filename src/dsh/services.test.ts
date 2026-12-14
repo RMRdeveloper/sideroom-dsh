@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Context } from '@deepseek-ai/cordis';
 import type { AssembleContext } from '@deepseek-ai/dsh-system-prompt';
-import type { ResolvedToolSet } from '@deepseek-ai/dsh-tools';
+import type { ToolStep } from '@deepseek-ai/dsh-tools';
 import {
   DSH_SERVICE,
   PLUGIN_NAME,
@@ -44,15 +44,14 @@ test('adaptPromptSection leaves unknown sections and contract without tools.get 
   assert.equal(hasVisibleMutationTool({ ctx: ctxWithoutGet }), true);
 });
 
+function stepWith(...names: string[]): ToolStep {
+  return {
+    declarations: names.map((name) => ({ name })),
+  } as unknown as ToolStep;
+}
+
 test('adaptPromptSection hides explain section for subagents and read-only steps', () => {
-  const ctx = fakeContext({
-    tools: {
-      get: (name: string, _scope: unknown, toolSet: ResolvedToolSet) =>
-        (toolSet as unknown as { allow?: string[] })?.allow?.includes(name)
-          ? { name }
-          : undefined,
-    },
-  });
+  const ctx = fakeContext({ tools: { get: () => undefined } });
   const adapted = adaptPromptSection(ctx, EXPLAIN_SECTION);
   assert.equal(typeof adapted.text, 'function');
   const render = adapted.text as (context: AssembleContext) => string;
@@ -66,17 +65,11 @@ test('adaptPromptSection hides explain section for subagents and read-only steps
     '',
   );
   assert.equal(
-    render({
-      scope: 's',
-      toolSet: { allow: [] },
-    } as unknown as AssembleContext),
+    render({ scope: 's', toolStep: stepWith() } as unknown as AssembleContext),
     '',
   );
   assert.equal(
-    render({
-      scope: 's',
-      toolSet: { allow: ['write'] },
-    } as unknown as AssembleContext),
+    render({ scope: 's', toolStep: stepWith('write') } as unknown as AssembleContext),
     EXPLAIN_SECTION.text,
   );
   assert.equal(isSubagent({ session: { header: { origin: 'subagent' } } }), true);
@@ -86,28 +79,47 @@ test('adaptPromptSection hides explain section for subagents and read-only steps
   const withoutGet = adaptPromptSection(fakeContext({ tools: {} }), EXPLAIN_SECTION);
   const renderWithoutGet = withoutGet.text as (context: AssembleContext) => string;
   assert.equal(
-    renderWithoutGet({ scope: 's', toolSet: { allow: [] } } as unknown as AssembleContext),
+    renderWithoutGet({ scope: 's', toolStep: stepWith() } as unknown as AssembleContext),
     EXPLAIN_SECTION.text,
   );
 });
 
-test('adaptPromptSection hides contract section only when step toolSet omits mutation tools', () => {
-  const seen: string[] = [];
+test('adaptPromptSection hides contract section only when step toolStep omits mutation tools', () => {
+  const ctx = fakeContext({ tools: { get: () => undefined } });
+  const adapted = adaptPromptSection(ctx, CONTRACT_SECTION);
+  assert.equal(typeof adapted.text, 'function');
+  const render = adapted.text as (context: AssembleContext) => string;
+
+  assert.equal(render({ scope: 's' } as unknown as AssembleContext), CONTRACT_SECTION.text);
+  assert.equal(
+    render({ scope: 's', toolStep: stepWith() } as unknown as AssembleContext),
+    '',
+  );
+  assert.equal(
+    render({ scope: 's', toolStep: stepWith('edit') } as unknown as AssembleContext),
+    CONTRACT_SECTION.text,
+  );
+  assert.equal(
+    render({ scope: 's', toolStep: stepWith('run_code') } as unknown as AssembleContext),
+    CONTRACT_SECTION.text,
+  );
+  assert.equal(hasVisibleMutationTool({ ctx, toolStep: stepWith('write') }), true);
+  assert.equal(hasVisibleMutationTool({ ctx, toolStep: stepWith() }), false);
+});
+
+test('adaptPromptSection falls back to the legacy toolSet filter when a step carries no toolStep', () => {
   const ctx = fakeContext({
     tools: {
-      get: (name: string, _scope: unknown, toolSet: ResolvedToolSet) => {
-        seen.push(name);
-        return (toolSet as unknown as { allow?: string[] }).allow?.includes(name)
+      get: (name: string, _scope: unknown, toolSet: unknown) =>
+        (toolSet as { allow?: string[] } | undefined)?.allow?.includes(name)
           ? { name }
-          : undefined;
-      },
+          : undefined,
     },
   });
   const adapted = adaptPromptSection(ctx, CONTRACT_SECTION);
   assert.equal(typeof adapted.text, 'function');
   const render = adapted.text as (context: AssembleContext) => string;
 
-  assert.equal(render({ scope: 's' } as unknown as AssembleContext), CONTRACT_SECTION.text);
   assert.equal(
     render({ scope: 's', toolSet: { allow: [] } } as unknown as AssembleContext),
     '',
@@ -116,8 +128,6 @@ test('adaptPromptSection hides contract section only when step toolSet omits mut
     render({ scope: 's', toolSet: { allow: ['edit'] } } as unknown as AssembleContext),
     CONTRACT_SECTION.text,
   );
-  assert.ok(seen.includes('write'));
-  assert.ok(seen.includes('edit'));
 });
 
 test('warningSinkOf routes through named Cordis logger when available and falls back to console.warn', () => {

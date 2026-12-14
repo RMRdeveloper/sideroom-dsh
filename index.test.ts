@@ -1506,14 +1506,13 @@ test('Cordis logger receives warnings when provided on context', async () => {
   assert.match(logged[0], /^sideroom-dsh:sideroom-dsh: config\.unknownSection/);
 });
 
-test('the contract prompt section hides when the step toolSet exposes no mutation tools', async () => {
+test('the contract prompt section hides when the step toolStep exposes no mutation tools', async () => {
   const registered: Array<{
     name: string;
     text: string | ((context: unknown) => string);
     interpolate?: boolean;
   }> = [];
   const harness = createHarness();
-  const visible = new Set<string>();
   const contextWithLookup = Object.assign(
     Object.create(null) as Record<string, unknown>,
     harness.context,
@@ -1526,7 +1525,7 @@ test('the contract prompt section hides when the step toolSet exposes no mutatio
           );
           return () => undefined;
         },
-        get: (toolName: string) => (visible.has(toolName) ? {} : undefined),
+        get: () => undefined,
       },
       systemPrompt: {
         section: (section: {
@@ -1547,9 +1546,12 @@ test('the contract prompt section hides when the step toolSet exposes no mutatio
   assert.equal(contract.interpolate, false);
   assert.equal(typeof contract.text, 'function');
   const resolveText = contract.text as (context: unknown) => string;
-  assert.equal(resolveText({ toolSet: {} }), '');
-  visible.add('write');
-  assert.match(resolveText({ toolSet: {} }), /Sideroom quality gate/);
+  assert.equal(resolveText({ toolStep: { declarations: [] } }), '');
+  assert.match(
+    resolveText({ toolStep: { declarations: [{ name: 'write' }] } }),
+    /Sideroom quality gate/,
+  );
+  assert.match(resolveText({}), /Sideroom quality gate/);
 });
 
 test('session compaction and resume events invalidate cached guidelines', async () => {
@@ -1602,33 +1604,31 @@ test('a rejected pre-step does not clear loaded guides or turn state', async () 
   assert.equal(await preExecute(WRITE_EXEC, () => undefined), undefined);
 });
 
-test('sideroom_guidelines registers with a conditional when predicate when tools.get exists', async () => {
-  let registeredOptions: { when?: (context: { agent: unknown }) => boolean } | undefined;
-  const visible = new Set<string>();
+test('sideroom_guidelines registers through the single-argument tools.register API', async () => {
+  const calls: unknown[][] = [];
   const harness = createHarness();
   const contextWithLookup = Object.assign(
     Object.create(null) as Record<string, unknown>,
     harness.context,
     {
       tools: {
-        register: (
-          definition: RegisteredTool,
-          options?: { when?: (context: { agent: unknown }) => boolean },
-        ) => {
+        register: (...args: unknown[]) => {
+          calls.push(args);
+          const definition = args[0] as RegisteredTool;
           harness.tools.set(definition.name, definition);
-          registeredOptions = options;
           return () => undefined;
         },
-        get: (toolName: string) => (visible.has(toolName) ? {} : undefined),
+        get: () => undefined,
       },
     },
   ) as unknown as Context;
 
   await apply(contextWithLookup, {});
-  assert.equal(typeof registeredOptions?.when, 'function');
-  assert.equal(registeredOptions?.when?.({ agent: { id: AGENT_ID } }), false);
-  visible.add('edit');
-  assert.equal(registeredOptions?.when?.({ agent: { id: AGENT_ID } }), true);
+  const [registerCall] = calls;
+  assert.ok(registerCall !== undefined);
+  assert.equal(registerCall.length, 1);
+  assert.equal((registerCall[0] as RegisteredTool).name, GUIDELINES_TOOL);
+  assert.ok(harness.tools.has(GUIDELINES_TOOL));
 });
 
 test('clear, resume, compaction/summary, and compaction/end invalidate guides while normal events preserve them', async () => {

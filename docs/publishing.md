@@ -65,9 +65,9 @@ automatically for trusted publishing.
 ## What the harness enforces at install time
 
 - `engines.dsh` alone decides whether a DSH installation admits the bundle. It is currently
-  `>=0.2.2-rc.1 <0.3.0-0`, and prereleases participate in matching. Widen it only after testing the
+  `>=0.2.2-rc.1 <0.4.0-0`, and prereleases participate in matching. Widen it only after testing the
   harness APIs this port uses (`tools/pre-execute`, `tools/post-execute`, `agent/pre-step`,
-  `systemPrompt.section`, and the `skills` service).
+  `systemPrompt.section`, the `skills` service, and the step-scoped tool visibility in `toolStep`).
 - The package must declare `dsh.bundle.patch`; the Plugin manager refuses a package that declares none.
 - `files` decides the tarball. `npm run check:pack` fails when the packed artifact loses the entry
   point, the patch, the locales, the icon, or any guideline and skill asset, and loads the entry point
