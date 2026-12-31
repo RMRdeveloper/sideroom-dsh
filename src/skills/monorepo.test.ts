@@ -28,8 +28,16 @@ async function fixture(
   return root;
 }
 
-function provider(maxDepth = 3): SkillProvider {
-  return createMonorepoProvider(maxDepth)({
+function provider(
+  maxDepth = 3,
+  warnings: string[] = [],
+): SkillProvider {
+  return createMonorepoProvider({
+    maxDepth,
+    warn: (message) => {
+      warnings.push(message);
+    },
+  })({
     signal: new AbortController().signal,
     invalidate: () => undefined,
   });
@@ -139,6 +147,29 @@ test('a skill without a name or description is skipped', async () => {
       (await listed(provider(), root)).candidates.map((c) => c.name),
       ['valid'],
     );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('an invalid skill name or empty description is skipped with a warning', async () => {
+  const warnings: string[] = [];
+  const root = await fixture({
+    'pkg/.dsh/skills/evidence-brief.md': SKILL('Evidence Brief'),
+    'pkg/.dsh/skills/empty-description.md':
+      '---\nname: empty-description\ndescription:\n---\nbody',
+    'pkg/.dsh/skills/valid.md': SKILL('valid'),
+  });
+  try {
+    const candidates = (await listed(provider(3, warnings), root)).candidates;
+    assert.deepEqual(candidates.map((c) => c.name), ['valid']);
+    assert.equal(warnings.length, 2);
+    assert.ok(warnings.some((warning) =>
+      /evidence-brief\.md ignored: invalid skill name "Evidence Brief"/.test(warning),
+    ));
+    assert.ok(warnings.some((warning) =>
+      /empty-description\.md ignored: missing skill description/.test(warning),
+    ));
   } finally {
     await rm(root, { recursive: true, force: true });
   }

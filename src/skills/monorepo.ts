@@ -12,7 +12,12 @@ import {
   readDirectoryIfPresent,
   readTextIfPresent,
 } from '@/fs-read.js';
-import { booleanField, parseFrontmatter } from '@/skills/frontmatter.js';
+import type { WarningSink } from '@/report.js';
+import {
+  booleanField,
+  isSkillName,
+  parseFrontmatter,
+} from '@/skills/frontmatter.js';
 
 const PROVIDER_NAME = 'sideroom-monorepo';
 
@@ -34,6 +39,17 @@ const SKILL_ROOTS: Array<{ segment: string; baseRank: number }> = [
 interface Locator {
   path: string;
   rank: number;
+}
+
+export interface MonorepoProviderOptions {
+  maxDepth: number;
+  warn: WarningSink;
+}
+
+interface CandidateInput {
+  file: string;
+  rank: number;
+  warn: WarningSink;
 }
 
 interface DirectoryAtDepth {
@@ -109,10 +125,11 @@ async function skillFiles(skillsDirectory: string): Promise<string[]> {
   return files;
 }
 
-async function candidateFor(
-  file: string,
-  rank: number,
-): Promise<SkillCandidate | null> {
+async function candidateFor({
+  file,
+  rank,
+  warn,
+}: CandidateInput): Promise<SkillCandidate | null> {
   const text = await readTextIfPresent(file);
   if (text === undefined) {
     return null;
@@ -121,6 +138,14 @@ async function candidateFor(
   const name = parsed.fields.name;
   const description = parsed.fields.description;
   if (name === undefined || description === undefined) {
+    return null;
+  }
+  if (description === '') {
+    warn(`skill file ${file} ignored: missing skill description`);
+    return null;
+  }
+  if (!isSkillName(name)) {
+    warn(`skill file ${file} ignored: invalid skill name "${name}"`);
     return null;
   }
   return {
@@ -149,9 +174,10 @@ async function candidateFor(
   };
 }
 
-export function createMonorepoProvider(
-  maxDepth: number,
-): (control: SkillProviderControl) => SkillProvider {
+export function createMonorepoProvider({
+  maxDepth,
+  warn,
+}: MonorepoProviderOptions): (control: SkillProviderControl) => SkillProvider {
   return (control) => ({
     name: PROVIDER_NAME,
 
@@ -174,10 +200,11 @@ export function createMonorepoProvider(
             join(directory.path, skillRoot.segment),
           );
           for (const file of files) {
-            const candidate = await candidateFor(
+            const candidate = await candidateFor({
               file,
-              skillRoot.baseRank + directory.depth * 10,
-            );
+              rank: skillRoot.baseRank + directory.depth * 10,
+              warn,
+            });
             if (candidate === null || seen.has(candidate.name)) {
               continue;
             }

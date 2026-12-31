@@ -1,12 +1,20 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { booleanField, parseFrontmatter } from '@/skills/frontmatter.js';
+import { booleanField, isSkillName, parseFrontmatter } from '@/skills/frontmatter.js';
 
 test('text without frontmatter keeps its body', () => {
   assert.deepEqual(parseFrontmatter('hello\nworld'), {
     fields: {},
     body: 'hello\nworld',
   });
+});
+
+test('skill names use kebab-case', () => {
+  assert.equal(isSkillName('evidence-brief'), true);
+  assert.equal(isSkillName('skill-2'), true);
+  assert.equal(isSkillName('Evidence Brief'), false);
+  assert.equal(isSkillName('evidence_brief'), false);
+  assert.equal(isSkillName('-leading'), false);
 });
 
 test('parses fields and the body after the closing delimiter', () => {
