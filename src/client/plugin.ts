@@ -19,13 +19,19 @@ import type {
   RemoteAnswer,
 } from '@/client/types';
 
-export const inject = [
-  'slots',
-  'locale',
-  'remote',
+const BASE_INJECT = ['slots', 'locale', 'remote'] as const;
+const CURRENT_INJECT = [
+  ...BASE_INJECT,
+  'remote:credentials',
+  'remote:commands',
+] as const;
+const LEGACY_INJECT = [
+  ...BASE_INJECT,
   'remote.credentials',
   'remote.commands',
-];
+] as const;
+
+export const inject = BASE_INJECT;
 
 interface CommandRemote {
   execute(
@@ -67,12 +73,34 @@ interface ClientLocale {
 
 export interface ClientContext {
   effect(body: () => (() => void) | undefined): void;
+  inject(
+    names: readonly string[],
+    callback: (ctx: ClientContext) => void,
+  ): unknown;
   remote: ClientRemote;
   locale: ClientLocale;
   slots: ClientSlots;
 }
 
 export function apply(ctx: ClientContext): void {
+  let active: ClientContext | undefined;
+  const start = (scoped: ClientContext): void => {
+    if (active !== undefined) {
+      return;
+    }
+    active = scoped;
+    scoped.effect(() => () => {
+      if (active === scoped) {
+        active = undefined;
+      }
+    });
+    applyServices(scoped);
+  };
+  ctx.inject(CURRENT_INJECT, start);
+  ctx.inject(LEGACY_INJECT, start);
+}
+
+function applyServices(ctx: ClientContext): void {
   const credentials: CredentialPort = {
     describe: (refs) => ctx.remote.credentials.describe(refs),
     set: (ref, value) => ctx.remote.credentials.set(ref, value),

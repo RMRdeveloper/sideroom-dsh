@@ -88,6 +88,7 @@ interface Harness {
   dictionaries: string[];
   messages: Record<string, Record<string, string>>;
   slotNames: string[];
+  injectCalls: string[][];
   describeCalls: string[][];
   setCalls: Array<[string, string]>;
   unsetCalls: string[];
@@ -245,6 +246,7 @@ function pluginOf(): ClientPlugin {
 }
 
 function harnessOf({
+  serviceKeys = 'colon',
   describe = () =>
     Promise.resolve({
       ok: true,
@@ -265,6 +267,7 @@ function harnessOf({
       value: { commandId: 'c-1', result: { kind: 'success', text: STATUS_REPORT } },
     } satisfies RemoteAnswer),
 }: {
+  serviceKeys?: 'colon' | 'dot';
   describe?: (refs: string[]) => Promise<RemoteAnswer>;
   set?: (ref: string, value: string) => Promise<RemoteAnswer>;
   unset?: (ref: string) => Promise<RemoteAnswer>;
@@ -278,11 +281,39 @@ function harnessOf({
   const setCalls: Array<[string, string]> = [];
   const unsetCalls: string[] = [];
   const commandCalls: Array<[string, string, unknown]> = [];
+  const injectCalls: string[][] = [];
+  const available = serviceKeys === 'dot'
+    ? new Set([
+        'slots',
+        'locale',
+        'remote',
+        'remote.credentials',
+        'remote.commands',
+      ])
+    : new Set([
+        'slots',
+        'locale',
+        'remote',
+        'remote:credentials',
+        'remote:commands',
+      ]);
+  const normalizeName = serviceKeys === 'dot'
+    ? (name: string): string => name
+    : (name: string): string => name.replaceAll('.', ':');
   const listeners = new Set<(ref: string) => void>();
   let slotOptions: SlotOptions | undefined;
   let component: unknown;
 
   const context = {
+    inject(
+      names: readonly string[],
+      callback: (ctx: unknown) => void,
+    ): void {
+      injectCalls.push([...names]);
+      if (names.every((name) => available.has(normalizeName(name)))) {
+        callback(context);
+      }
+    },
     locale: {
       register(_namespace: string, locale: string, dictionary: Record<string, string>): () => void {
         dictionaries.push(locale);
@@ -356,6 +387,7 @@ function harnessOf({
     setCalls,
     unsetCalls,
     commandCalls,
+    injectCalls,
     emitCredentialUpdate(ref: string): void {
       for (const listener of listeners) {
         listener(ref);
@@ -449,20 +481,18 @@ function textOf(nodes: ReactElement[]): string {
   return parts.join(' ');
 }
 
-test('the bundle registers the package module and its client services', () => {
+test('the bundle registers the package module and its base client services', () => {
   const plugin = pluginOf();
-  assert.deepEqual(plugin.inject, [
-    'slots',
-    'locale',
-    'remote',
-    'remote.credentials',
-    'remote.commands',
-  ]);
+  assert.deepEqual(plugin.inject, ['slots', 'locale', 'remote']);
 });
 
 test('the bundle fills the composer dock with one localized chip', () => {
   const harness = harnessOf();
   assert.deepEqual(harness.slotNames, ['conversation.composer.dock']);
+  assert.deepEqual(harness.injectCalls, [
+    ['slots', 'locale', 'remote', 'remote:credentials', 'remote:commands'],
+    ['slots', 'locale', 'remote', 'remote.credentials', 'remote.commands'],
+  ]);
   assert.equal(harness.slotOptions?.name, 'conversation.composer.dock');
   assert.equal(harness.slotOptions?.id, 'jev');
   assert.equal(harness.slotOptions?.order, 30);
@@ -479,6 +509,17 @@ test('a rebuilt client refreshes the stylesheet it already injected', () => {
   harnessOf();
   assert.equal(STYLE_NODES.length, 1);
   assert.equal(element.contents.length, refreshes + 1);
+});
+
+test('Cordis 4.2 falls back to dotted remote namespaces without duplicating the slot', () => {
+  const harness = harnessOf({ serviceKeys: 'dot' });
+  assert.deepEqual(harness.slotNames, ['conversation.composer.dock']);
+  assert.equal(harness.slotOptions?.id, 'jev');
+  assert.deepEqual(harness.injectCalls, [
+    ['slots', 'locale', 'remote', 'remote:credentials', 'remote:commands'],
+    ['slots', 'locale', 'remote', 'remote.credentials', 'remote.commands'],
+  ]);
+  assert.equal(STYLE_NODES.length, 1);
 });
 
 test('the first read describes the default credential reference', async () => {
