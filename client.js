@@ -1077,14 +1077,36 @@ function installStyles() {
 }
 
 // src/client/plugin.ts
-var inject = [
-  "slots",
-  "locale",
-  "remote",
+var BASE_INJECT = ["slots", "locale", "remote"];
+var CURRENT_INJECT = [
+  ...BASE_INJECT,
+  "remote:credentials",
+  "remote:commands"
+];
+var LEGACY_INJECT = [
+  ...BASE_INJECT,
   "remote.credentials",
   "remote.commands"
 ];
+var inject = BASE_INJECT;
 function apply(ctx) {
+  let active;
+  const start = (scoped) => {
+    if (active !== void 0) {
+      return;
+    }
+    active = scoped;
+    scoped.effect(() => () => {
+      if (active === scoped) {
+        active = void 0;
+      }
+    });
+    applyServices(scoped);
+  };
+  ctx.inject(CURRENT_INJECT, start);
+  ctx.inject(LEGACY_INJECT, start);
+}
+function applyServices(ctx) {
   const credentials = {
     describe: (refs) => ctx.remote.credentials.describe(refs),
     set: (ref, value) => ctx.remote.credentials.set(ref, value),

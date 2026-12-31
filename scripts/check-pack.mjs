@@ -132,8 +132,13 @@ function verifyDshRange() {
     '0.3.0-rc.2',
     '0.3.0',
     '0.3.9',
+    '0.4.0-rc.1',
+    '0.4.0-rc.2',
+    '0.4.0',
+    '0.4.1-alpha.1',
+    '0.4.9',
   ];
-  const rejected = ['0.1.9', '0.2.1', '0.4.0-rc.1', '0.4.0', '1.0.0'];
+  const rejected = ['0.1.9', '0.2.1', '0.5.0-rc.1', '0.5.0', '1.0.0'];
   for (const version of accepted) {
     check(
       semver.satisfies(version, range, { includePrerelease: true }),

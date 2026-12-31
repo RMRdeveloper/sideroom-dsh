@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import type { UserMessage } from '@deepseek-ai/dsh-llm';
+import type {} from '@deepseek-ai/dsh-llm/types';
 import type { ReviewSettings } from '@/config.js';
 import { RULES, type RuleId } from '@/rules/types.js';
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'sideroom-review': {
       kind: 'sideroom-review';
