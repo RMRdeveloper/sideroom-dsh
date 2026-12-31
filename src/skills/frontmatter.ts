@@ -4,6 +4,12 @@ export interface ParsedFrontmatter {
   body: string;
 }
 
+const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+export function isSkillName(name: string): boolean {
+  return SKILL_NAME.test(name);
+}
+
 function unquote(value: string): string {
   return value.trim().replace(/^['"]/, '').replace(/['"]$/, '');
 }

@@ -230,7 +230,10 @@ export function apply(ctx: Context, config: unknown): Promise<void> {
       if (settings.skills.monorepo) {
         skillsContext.effect(() =>
           skills.registerProvider(
-            createMonorepoProvider(settings.skills.maxDepth),
+            createMonorepoProvider({
+              maxDepth: settings.skills.maxDepth,
+              warn,
+            }),
           ),
         );
       }
